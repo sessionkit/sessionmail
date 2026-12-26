@@ -97,4 +97,5 @@ def test_a_line_break_takes_its_kind_from_the_field_it_is_in(field, kind):
 def test_only_a_message_the_mta_was_handed_is_sent_unknown():
     unknown = [(n, l) for n, l, c in refusal_sites()
                for k in c.keywords if k.arg == "sent" and getattr(k.value, "value", None) == "unknown"]
-    assert len(unknown) == 1, f"exactly one site may say sent=unknown (the MTA ran and failed): {unknown}"
+    # The sendmail call, and `pipe_deliver` (the pipe command ran and failed).
+    assert len(unknown) == 2, f"exactly two sites may say sent=unknown (the MTA or the pipe ran and failed): {unknown}"

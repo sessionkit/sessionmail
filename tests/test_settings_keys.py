@@ -38,6 +38,7 @@ KEYS = [
     ("postfix.generator", "SESSIONMAIL_VMAILBOX_GEN", "/opt/file/gen", "/opt/var/gen", None),
     ("postfix.relay_domain", "SESSIONMAIL_RELAY_DOMAIN", "relay.file", "relay.var", "relay.home"),
     ("postfix.origin", "SESSIONMAIL_ORIGIN", "origin.file", "origin.var", None),
+    ("postfix.from_domain", "SESSIONMAIL_FROM_DOMAIN", "from.file", "from.var", None),
     # the host-to-host pull: no required key has a default
     ("pull.imap_host", "SESSIONMAIL_PULL_IMAP_HOST", "imap.file.example", "imap.var.example",
      None),
@@ -142,7 +143,7 @@ def test_the_schema_names_every_key_with_its_variable():
 
 def test_the_template_carries_the_drop():
     """The default is set in the file: the template names the drop (design D3)."""
-    assert json.loads(_settings.template()) == {"version": 1, "hooks": False, "sendmail": "drop"}
+    assert json.loads(_settings.template()) == {"version": 1, "hooks": False, "sendmail": "drop", "linger": 30}
 
 
 @pytest.mark.parametrize("value", ["drop", "/usr/sbin/sendmail", "/"])

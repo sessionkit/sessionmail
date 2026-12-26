@@ -227,7 +227,8 @@ def test_cause1_read_mail_repages_as_a_reminder(rig, monkeypatch):
     out, _ = _run(rig, monkeypatch, mid, lambda: _mark(rig, mid, "read"))
     assert len(out) >= 2, out
     assert out[0].startswith(NEW_MAIL) and "reminder" not in out[0], out[0]
-    assert out[0].endswith("message list --unread"), out[0]      # today's tail
+    # It carried, with the prompt hook on: the wake turn gives it (pager fix 6).
+    assert out[0].endswith(pager.MONITOR_TAIL_CARRIED), out[0]
     for line in out[1:]:
         assert line.startswith(REMINDER_READ), line
         _assert_reminder_tail(line)

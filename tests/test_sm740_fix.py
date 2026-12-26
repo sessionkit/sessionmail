@@ -36,11 +36,12 @@ def _batch(payload: dict | None = None):
     return CliRunner().invoke(cli, ["hook", "batch"], input=json.dumps(payload or BATCH))
 
 
-def _mail(n: int, body_chars: int) -> str:
+def _mail(n: int, body_chars: int, to: str | None = None) -> str:
     """A reply with a body of BODY_CHARS characters, each to its own
-    address, so no four of them coalesce into one count line."""
+    address, so no four of them coalesce into one count line (a ride). TO
+    `alpha@hq`, the seat's own address, makes it wake (and carry) instead."""
     body = (f"body {n} " * (body_chars // 7 + 1))[:body_chars]
-    return _reply(n, f"addr{n}@hq").replace(f"ok - reply {n}, short.\n", body + "\n")
+    return _reply(n, to or f"addr{n}@hq").replace(f"ok - reply {n}, short.\n", body + "\n")
 
 
 def _waiting(s) -> list[str]:
@@ -93,11 +94,13 @@ def test_f1_a_voice_turn_that_fits_a_hook_but_not_the_room_left_is_held_whole(
         seat, tmp_path, monkeypatch, keeper_signs):
     """Two 1,500-character mails, then an 8,000-character spoken turn: the
     turn fits a hook on its own but not after the mails, so it is HELD
-    (not cut, not given, no mark) and the next batch gives it whole."""
+    (not cut, not given, no mark) and the next batch gives it whole. The
+    mails wake the seat, as the turn does: a carried line goes ahead of a
+    ride (pager fix 1), so only then do they stay ahead of it."""
     for k, v in VOICE_HOST.items():
         monkeypatch.setenv(k, v)
     s = _seat.resolve()
-    mails = [_queue(s, tmp_path, n, _mail(n, 1_500)) for n in (1, 2)]
+    mails = [_queue(s, tmp_path, n, _mail(n, 1_500, to="alpha@hq")) for n in (1, 2)]
     turn = _queue(s, tmp_path, 3, _voice_turn(8_000))
 
     context = _context(_batch())
@@ -113,6 +116,30 @@ def test_f1_a_voice_turn_that_fits_a_hook_but_not_the_room_left_is_held_whole(
     assert turn in _seen_by_scoop(s)
     assert "done" in _marks_for(s, turn), "the turn was not given whole"
     assert _voice_turn(8_000).split("\n\n", 1)[1].strip() in context
+
+
+def test_f1_a_carried_turn_goes_ahead_of_rides_and_is_given_whole_first(
+        seat, tmp_path, monkeypatch, keeper_signs):
+    """Pager fix 1: the same two mails as rides, then the same turn, which
+    carries. The turn is printed first and given whole; it spends the batch
+    budget, so the rides after it get their header lines only (seen, not
+    read), and nothing is held."""
+    for k, v in VOICE_HOST.items():
+        monkeypatch.setenv(k, v)
+    s = _seat.resolve()
+    mails = [_queue(s, tmp_path, n, _mail(n, 1_500)) for n in (1, 2)]
+    turn = _queue(s, tmp_path, 3, _voice_turn(8_000))
+
+    context = _context(_batch())
+    lines = context.splitlines()
+    assert len(context) <= pager.HOOK_CONTEXT_MAX
+    assert lines[0].startswith("[heard ") and lines[0].endswith("(carry)"), lines[0]
+    assert "done" in _marks_for(s, turn), "the turn was not given whole"
+    assert _voice_turn(8_000).split("\n\n", 1)[1].strip() in context
+    assert next(i for i, ln in enumerate(lines) if "reply 1" in ln) > 1
+    assert "body 1" not in context and "body 2" not in context
+    assert "2 past the 8,000-character budget" in context
+    assert set(mails) <= _seen_by_scoop(s) and _waiting(s) == []
 
 
 def test_f1_a_voice_turn_no_hook_can_carry_is_said_by_pointer_never_cut_never_given(
@@ -141,19 +168,23 @@ def test_f1_a_voice_turn_no_hook_can_carry_is_said_by_pointer_never_cut_never_gi
     assert "too long" not in quiet.stdout
 
 
-def test_f1_an_unverified_turn_is_capped_like_mail_never_said_by_pointer(
+def test_f1_an_unverified_turn_no_hook_can_carry_is_said_by_pointer_never_cut(
         seat, tmp_path, monkeypatch):
-    """SM-782: the same 12,000-character turn UNSIGNED is not voice to the
-    hook: it is given as a mail, capped at the text cap, with no `done`."""
+    """The same 12,000-character turn UNSIGNED. SM-782 gave it as a mail,
+    cut at the text cap. Pager fix 3: voice from the ears, signed or not, is
+    never cut, so it is said by pointer as a trusted turn is (N13): its
+    header and the command that reads it whole, not given, no mark."""
     for k, v in VOICE_HOST.items():
         monkeypatch.setenv(k, v)
     s = _seat.resolve()
     turn = _queue(s, tmp_path, 1, _voice_turn(12_000))
     context = _context(_batch())
     assert len(context) <= HOOK_CAP
-    assert "too long to carry whole in a hook" not in context
-    assert "[heard UNVERIFIED " in context and "more - message read " in context
-    assert "done" not in _marks_for(s, turn)
+    assert "[heard UNVERIFIED " in context
+    assert "too long to carry whole in a hook" in context
+    assert "more - message read " not in context          # nothing cut
+    assert "and the next thing" not in context            # no part of the turn
+    assert _marks_for(s, turn) == []
 
 
 def test_f1_the_bound_counts_the_lines_the_hook_adds_around_the_scoop(

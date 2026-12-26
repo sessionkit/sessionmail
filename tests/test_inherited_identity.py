@@ -215,6 +215,7 @@ def test_a_stale_mark_is_removed():
 
 # ── the real process table ────────────────────────────────────────────────
 
+@pytest.mark.needs_host  # the real process table: the fence runs no ps
 def test_parent_pid_reads_the_real_table():
     assert _seat.parent_pid(os.getpid()) == os.getppid()
     with subprocess.Popen(["sleep", "30"]) as child:
@@ -272,6 +273,7 @@ def pager_status(env) -> subprocess.CompletedProcess:
                           env=env, timeout=60, stdin=subprocess.DEVNULL)
 
 
+@pytest.mark.needs_host  # the real process table: the fence runs no ps
 def test_pager_status_in_a_plain_pane_resolves_no_seat(tmp_path, sibling):
     p = pager_status(run_env(tmp_path, sibling))
     assert p.returncode == 2, p.stdout + p.stderr
@@ -279,6 +281,7 @@ def test_pager_status_in_a_plain_pane_resolves_no_seat(tmp_path, sibling):
     assert f"inherited from claude pid {sibling}" in p.stderr, p.stderr
 
 
+@pytest.mark.needs_host  # the real process table: the fence runs no ps
 def test_memory_wake_in_a_plain_pane_resolves_no_seat(tmp_path, sibling):
     p = subprocess.run([str(MEMORY), "wake"], capture_output=True, text=True,
                        env=run_env(tmp_path, sibling), timeout=60, stdin=subprocess.DEVNULL)
@@ -292,6 +295,7 @@ def test_memory_wake_in_a_plain_pane_resolves_no_seat(tmp_path, sibling):
 MESSAGE = BIN / "message"
 
 
+@pytest.mark.needs_host  # the real process table: the fence runs no ps
 def test_message_send_in_a_plain_pane_refuses_and_sends_nothing(tmp_path, sibling):
     """The design's side effect, measured: a plain pane can no longer send
     as the seat. With no seat word left it refuses before any carrier runs,
@@ -315,6 +319,7 @@ def test_message_send_in_a_plain_pane_refuses_and_sends_nothing(tmp_path, siblin
     assert not sent.exists(), sent.read_text()
 
 
+@pytest.mark.needs_host  # the real process table: the fence runs no ps
 def test_message_list_in_a_plain_pane_lists_no_box_of_the_seat(tmp_path, sibling):
     env = run_env(tmp_path, sibling)
     p = subprocess.run([str(MESSAGE), "list"], capture_output=True, text=True,
@@ -324,6 +329,7 @@ def test_message_list_in_a_plain_pane_lists_no_box_of_the_seat(tmp_path, sibling
     assert f"inherited from claude pid {sibling}" in p.stderr, p.stderr
 
 
+@pytest.mark.needs_host  # the real process table: the fence runs no ps
 def test_message_address_in_a_plain_pane_has_no_address(tmp_path, sibling):
     """SM-1012 (changes/message-address): `address` prints the From a send
     would write, so in a plain pane it prints none. The pane carries the
@@ -397,6 +403,7 @@ def test_no_claude_pid_resolves_the_seat_as_today(tmp_path):
 # ── the real thing: a pane on a private tmux server ───────────────────────
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+@pytest.mark.needs_host
 def test_a_pane_on_a_tmux_server_started_under_claude_resolves_no_seat(tmp_path):
     """This test process stands in for the seat's claude: CLAUDE_PID is our
     pid. The server it starts daemonises, so the pane runs under tmux, not

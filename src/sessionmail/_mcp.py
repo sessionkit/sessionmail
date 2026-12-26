@@ -130,8 +130,9 @@ MESSAGE_ID_RE = re.compile(r"^<[^<>\s]+@[^<>\s]+>$")
 #: that takes a path raises "what path the tool should be allowed to access"
 #: (decision 1); words go through the tool, files through the command
 #: line. `renderer`: an agent's tool call does not choose a program to run
-#: (decision 7). `as_json`: the tool always passes it.
-NOT_ON_THE_TOOL = {"body_file", "renderer", "as_json"}
+#: (decision 7). `as_json`: the tool always passes it. `pipe`, `also_pipe`: a
+#: command from a tool call would be a shell for a seat with none.
+NOT_ON_THE_TOOL = {"body_file", "renderer", "as_json", "pipe", "also_pipe"}
 
 BODY_DESCRIPTION = (
     "The whole message, markdown. It travels byte for byte: backticks, quotes "

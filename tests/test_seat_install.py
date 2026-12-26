@@ -34,6 +34,8 @@ from pathlib import Path
 
 import pytest
 
+from _shorttmp import short_tmp
+
 from sessionmail import _launchd, _settings
 from test_seat_init import MESSAGE, git_env, registry, seat_init, tools  # noqa: F401
 
@@ -66,11 +68,13 @@ def scratch(request, launchctl_fake):
     bytes), a HOME and a SESSIONMAIL_HOME in it, and an env built from nothing
     that carries the fake launchctl. An indirect parameter names the dir's
     prefix (SM-1052: one holding '--')."""
-    d = Path(tempfile.mkdtemp(prefix=getattr(request, "param", "sm-in-"), dir="/tmp"))
+    d = Path(short_tmp(getattr(request, "param", "sm-in-"),
+                       tail=os.path.join("h", "seat-keys", ADDRESS, "agent.sock")))
     (d / "u").mkdir()
     env = {"PATH": f"{VENV_BIN}:/usr/bin:/bin", "HOME": str(d / "u"),
            "SESSIONMAIL_HOME": str(d / "h"), "GIT_CONFIG_GLOBAL": os.devnull,
-           "GIT_CONFIG_NOSYSTEM": "1", **launchctl_fake.env}
+           "GIT_CONFIG_NOSYSTEM": "1", "TMPDIR": tempfile.gettempdir(),
+           **launchctl_fake.env}
     yield dict(dir=d, env=env)
     launchctl_fake.stop_all()
     for sock in d.rglob("*.sock"):

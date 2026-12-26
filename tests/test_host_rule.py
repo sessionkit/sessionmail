@@ -409,13 +409,13 @@ def test_ensure_pins_the_live_name_lowercased_when_it_creates_the_file(monkeypat
     text = _settings.path({"HOME": str(tmp_path)}).read_text()
     assert json.loads(text) == {"version": 1, "hooks": False, "sendmail": "drop",
                                 "host": "macbook-air"}
-    assert text == _settings.template().replace('"drop"}', '"drop", "host": "macbook-air"}')
+    assert text == _settings.seed().decode().replace('"drop"}', '"drop", "host": "macbook-air"}')
 
 
 def test_ensure_pins_nothing_when_the_hostname_is_empty(monkeypatch, tmp_path):
     hostname(monkeypatch, "")
     _settings.ensure({"HOME": str(tmp_path)})
-    assert _settings.path({"HOME": str(tmp_path)}).read_text() == _settings.template()
+    assert _settings.path({"HOME": str(tmp_path)}).read_text() == _settings.seed().decode()
 
 
 def test_the_conversion_adds_no_pin(monkeypatch, tmp_path):

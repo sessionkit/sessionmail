@@ -83,7 +83,7 @@ test-latency:
 # it, e.g. `make test-export PYTEST_ARGS=tests/test_readme_docs.py`.
 test-export:
 	@set -euo pipefail; \
-	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/test-export.XXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
 	git archive HEAD | tar -x -C "$$tmp"; \
 	sha=$$(git rev-parse --short HEAD); \
 	cd "$$tmp"; export GIT_CEILING_DIRECTORIES="$$(dirname "$$tmp")"; \
@@ -122,7 +122,7 @@ pypi-dist:  ## wheel + sdist from tag v<version>, README links pinned to it; the
 	  echo "pypi-dist: no $(KIT_DIR)/scripts/pypi_readme.py; set KIT_DIR= to a sessionkit checkout (or PYPI_README= to the rewriter)" >&2; exit 1; fi
 	@set -euo pipefail; v="v$$(uv version --short)"; \
 	$(PYPI_README) tag-check --tag "$$v" --remote "$(PUBLIC_REMOTE)"; \
-	stage="$$(mktemp -d)"; trap 'rm -rf "$${stage:?}"' EXIT; \
+	t="$${TMPDIR:-/tmp}"; stage="$$(mktemp -d "$${t%/}/pypi-stage.XXXXXX")"; trap 'rm -rf "$${stage:?}"' EXIT; \
 	git archive "$$v" | tar -x -C "$$stage"; \
 	$(PYPI_README) rewrite --repo sessionkit/sessionmail --ref "$$v" --root "$$stage" "$$stage/README.md"; \
 	(cd "$$stage" && uv build --out-dir "$(CURDIR)/dist"); \

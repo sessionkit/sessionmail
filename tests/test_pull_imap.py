@@ -213,6 +213,7 @@ def test_password_file_readable_by_others_is_refused(tmp_path):
 
 # -- the pull --------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_an_arrival_lands_whole_in_new_and_residents_do_not(server, home):
     server.deliver("old@alpha", subject="resident, not an arrival")
     deliver_when_idle(server, "new@alpha", "ivan <ivan@alpha>", "the mouth is clear")
@@ -224,6 +225,7 @@ def test_an_arrival_lands_whole_in_new_and_residents_do_not(server, home):
     assert list((home / "mirror" / "tmp").iterdir()) == []
 
 
+@pytest.mark.needs_localhost
 def test_a_restart_resumes_from_the_cursor_oldest_first(server, home):
     deliver_when_idle(server, "one@alpha", "ivan <ivan@alpha>", "first")
     pull(server, home)
@@ -236,6 +238,7 @@ def test_a_restart_resumes_from_the_cursor_oldest_first(server, home):
     assert len(mail(home)) == 3
 
 
+@pytest.mark.needs_localhost
 def test_nothing_is_delivered_twice_after_a_crash_before_the_cursor(server, home):
     deliver_when_idle(server, "one@alpha")
     pull(server, home)
@@ -247,6 +250,7 @@ def test_nothing_is_delivered_twice_after_a_crash_before_the_cursor(server, home
     assert any("already here" in e for e in err)
 
 
+@pytest.mark.needs_localhost
 def test_pulling_never_marks_the_remote_copy(server, home):
     deliver_when_idle(server, "one@alpha")
     pull(server, home)
@@ -256,6 +260,7 @@ def test_pulling_never_marks_the_remote_copy(server, home):
     assert fetches and all("BODY.PEEK[" in c.upper() for c in fetches)
 
 
+@pytest.mark.needs_localhost
 def test_a_new_uidvalidity_drops_the_cursor_and_says_so(server, home):
     deliver_when_idle(server, "one@alpha")
     pull(server, home)
@@ -265,11 +270,13 @@ def test_a_new_uidvalidity_drops_the_cursor_and_says_so(server, home):
     assert out == [] and any("cursor dropped" in e for e in err)
 
 
+@pytest.mark.needs_localhost
 def test_a_quiet_once_is_not_an_error(server, home):
     assert pull(server, home, timeout=0.5)[0] == 0
     assert (home / "mirror" / "new").is_dir()
 
 
+@pytest.mark.needs_localhost
 def test_cannot_connect_is_could_not_look(home):
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -282,6 +289,7 @@ def test_cannot_connect_is_could_not_look(home):
 
 # -- the point: the local pager hears the mirror unchanged ---------------------------
 
+@pytest.mark.needs_localhost
 def test_the_local_pager_pages_on_what_was_pulled(server, home):
     deliver_when_idle(server, "far@alpha", "ivan <ivan@alpha>", "heard from afar")
     assert pull(server, home)[0] == 0
@@ -299,6 +307,7 @@ def test_the_local_pager_pages_on_what_was_pulled(server, home):
     assert "no ride-along" in r.output, r.output
 
 
+@pytest.mark.needs_localhost
 def test_a_listener_with_a_ride_queue_lets_the_same_pulled_mail_ride(server, home,
                                                                      monkeypatch):
     """Beside it: (b) cannot leak onto the seat path. The SAME pulled mail, in
@@ -389,6 +398,7 @@ def test_a_planted_tmp_file_is_retried_past_without_an_exception(box, clock):
     assert list((box / "new").iterdir()) == [dest]
 
 
+@pytest.mark.needs_localhost
 def test_a_first_attempt_collision_delivers_once_and_the_cursor_moves_on(server, home, clock):
     _pull_imap.ensure_maildir(home / "mirror")
     planted = plant(home / "mirror", "tmp", first_name(1))
@@ -404,6 +414,7 @@ def test_a_first_attempt_collision_delivers_once_and_the_cursor_moves_on(server,
     assert any("already here" in e for e in err)
 
 
+@pytest.mark.needs_localhost
 def test_a_persistent_collision_raises_as_before_and_writes_nothing(server, home, clock, stuck):
     """Three names failing is a broken box, not a collision (the ruling on
     rca-001 item 5): the error escapes, nothing is written and the cursor

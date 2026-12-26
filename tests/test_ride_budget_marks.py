@@ -285,17 +285,26 @@ def test_scoop_a_voice_turn_after_the_budget_closed_is_still_given_whole(ride, k
                                      ("done", "ride-along whole (voice)")]
 
 
-def test_scoop_coalescing_is_unchanged_and_spends_no_budget(scoop):
+_REAL_LAYERS = pager._layers_or_none
+
+
+def test_scoop_coalescing_is_unchanged_and_spends_no_budget(scoop, monkeypatch):
     """A burst to one address is still ONE counting line (group_after), and a
-    count carries no body, so it spends nothing: a mail after it is given."""
+    count carries no body, so it spends nothing: a mail after it is given.
+
+    Judged, with the rules the scoop really loads: since pager fix 1 a mail
+    with no verdict at all fails toward waking and is never counted, so the
+    fixture's no-rules scoop would print every line."""
+    monkeypatch.setattr(pager, "_layers_or_none", _REAL_LAYERS)
     for i in range(pager.GROUP_AFTER):
         _arrive(scoop, _raw("bridge@hq", "X-Original-To: bridge@hq",
                             body=_words(3_000), subject=f"chunk {i}"))
     body = _words(1_900)
     _arrive(scoop, _raw("eve@hq", "X-Original-To: alpha@hq", body=body, subject="own"))
     lines = _given().output.splitlines()
-    assert lines[0] == (f"[mail] {pager.GROUP_AFTER} for bridge"
-                        " - `message list` to see them")
+    count = [ln for ln in lines if " - `message list` to see them" in ln]
+    assert count == [f"[mail] {pager.GROUP_AFTER} for bridge"
+                     f" - `message list` to see them (ride {pager.GROUP_AFTER})"], lines
     assert body in lines
     assert not any(" past the " in ln for ln in lines)
 
@@ -374,20 +383,20 @@ def test_scoop_a_whole_turn_is_done_and_mail_is_never_done(ride, keeper_signs):
     assert ("done" not in {m for _i, m, _r in _marks() if _i == _mid(mail)})
 
 
-def test_scoop_an_unverified_turn_that_crosses_gets_the_header_line_only(ride):
-    """SM-782: the 3.2c case above, the turn UNSIGNED. It is spent like a
-    mail: the budget refuses it (header line only, counted), never the
-    always-admit voice branch."""
+def test_scoop_an_unverified_turn_that_crosses_the_budget_is_still_whole(ride):
+    """The 3.2c case above, the turn UNSIGNED. SM-782 spent it like a mail
+    (header line only); pager fix 3 gives it whole, as a trusted turn: the
+    budget never cuts voice from the ears."""
     for i in range(4):
         _arrive(ride, _raw("eve@hq", body=_words(1_900), subject=f"m{i}"))   # 7,600
-    turn = _words(2_500)                     # capped at 2,000, it would still cross
+    turn = _words(2_500)
     _arrive(ride, _voice(turn, "hey alpha"))
     lines = _given().output.splitlines()
-    assert not any(turn[:2_000] in ln for ln in lines)
-    assert _views.UNVERIFIED_FENCE not in lines
+    assert turn in lines
+    assert _views.UNVERIFIED_FENCE in lines
     head = [ln for ln in lines if ln.startswith("[heard ")]
     assert len(head) == 1 and head[0].startswith("[heard UNVERIFIED "), head
-    assert lines[-1].startswith("[mail] 1 past the 8,000-character budget")
+    assert not any(" past the " in ln for ln in lines)
 
 
 def test_scoop_an_unverified_turn_given_whole_is_never_done(ride):

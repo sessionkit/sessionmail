@@ -122,6 +122,7 @@ newest waiting mail, on every seat, whether or not its hooks are on:
 ```text
 pager: 1 message waiting, from ann: "Wake notices: ready for review" (to proj+lead; woke: wake by `to:$me` (seat)). Nothing is scooping for this session: message list --unread
 pager: 3 messages waiting, newest from eve: "Re: the notice budget" (2 more, from ann, dot; to proj+lead 2, you 1; woke: ...). They ride along on your next tool call; if not: message list --unread
+pager: 1 message waiting, from ann: "Wake notices: ready for review" (to proj+lead; woke: carry by `carry to:$me` (seat)). It is below; if not, it rides on your next tool call
 pager: reminder - 1 message read, not done, from ann: "Wake notices: ready for review" (to proj+lead). `pager status` lists it; `message mark <ID> done` quiets it
 ```
 
@@ -144,6 +145,14 @@ pager: reminder - 1 message read, not done, from ann: "Wake notices: ready for r
   subject (a turn's subject is the first words spoken): `heard from <speaker>
   on <device>` when the turn is trusted, `heard (UNVERIFIED) on <device>`
   when it is not. Several say `newest heard from ...`.
+- **Where the mail is:** `It is below; if not, it rides on your next tool
+  call` (`They are below ...` for several) when the page carries, its
+  carry stamp is written and the prompt hook is on (the pager, `hooks` and
+  the `ride_along` switch): the wake turn's own ride-along puts the mail in
+  the wake prompt. A page that lands in a turn already running has no
+  prompt hook, so its mail comes on the next tool call, as the tail's
+  second half says. Otherwise the tail says where to look: the next tool
+  call's ride-along, or `message list --unread` when nothing is scooping.
 - **When it is over the limit,** the middle goes first (the other senders,
   the addresses, what woke it), then the subject, cut at a word with `...`.
   The count and the tail that says where the mail is are never cut.

@@ -296,6 +296,7 @@ def test_the_stdlib_writer_reads_sessionmails_seq_file():
 SYSTEM_PYTHON = Path("/usr/bin/python3")
 
 
+@pytest.mark.needs_host
 @pytest.mark.skipif(not SYSTEM_PYTHON.exists(), reason="no /usr/bin/python3 on this host")
 def test_the_deny_row_is_written_by_the_system_python3_too():
     """do-005 review N1: `mail-guard-hook` runs whichever `python3` is on
@@ -308,3 +309,32 @@ def test_the_deny_row_is_written_by_the_system_python3_too():
     assert reason(r).startswith("mail-guard: ")
     [row] = rows()
     assert row["via"] == "pretooluse-deny" and row["chars"] == len(reason(r))
+
+
+def test_system_python_rows_carry_needs_host():
+    """The rows that run /usr/bin/python3 need the host (an xcrun shim writes
+    a cache file the worker fence shuts): each carries needs_host."""
+    import sys
+    here = str(Path(__file__).parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import test_bundled_interpreter as B
+    import test_mail_guard_leaf_rule as L
+    import test_verify_v1_dup_header as D
+
+    def marks(fn):
+        return {m.name for m in getattr(fn, "pytestmark", [])}
+
+    for fn in (B.test_the_guard_parses_and_refuses_on_a_real_old_python,
+               L.test_a_fresh_host_deny_births_no_session_root,
+               L.test_a_host_with_the_old_root_keeps_writing_old,
+               sys.modules[__name__].test_the_deny_row_is_written_by_the_system_python3_too):
+        assert "needs_host" in marks(fn), fn.__name__
+    ps = [m for m in D.test_other_headers_twice_stay_good_and_unchanged.pytestmark
+          if m.name == "parametrize"]
+    assert len(ps) == 1
+    params = ps[0].args[1]
+    assert params
+    for p in params:
+        has = any(m.name == "needs_host" for m in p.marks)
+        assert has == (p.id == "usr-bin-python3"), p.id

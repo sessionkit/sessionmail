@@ -27,7 +27,7 @@ from sessionmail import _seat, _settings, pager
 from sessionmail.pager import cli
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE = '{"version": 1, "hooks": false, "sendmail": "drop"}\n'
+TEMPLATE = '{"version": 1, "hooks": false, "sendmail": "drop", "linger": 30}\n'
 
 
 def created_body() -> str:
@@ -64,7 +64,7 @@ def test_the_template_is_one_file_and_says_off():
     on_disk = (ROOT / "src/sessionmail/settings.template.json").read_text()
     assert on_disk == TEMPLATE
     assert _settings.template() == TEMPLATE          # read through the package
-    assert json.loads(TEMPLATE) == {"version": 1, "hooks": False, "sendmail": "drop"}
+    assert json.loads(TEMPLATE) == {"version": 1, "hooks": False, "sendmail": "drop", "linger": 30}
 
 
 def test_the_template_ships_with_the_package():

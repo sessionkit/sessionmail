@@ -1061,6 +1061,13 @@ def verdicts_path(seat: Seat | None, session: str) -> Path:
     return marks_path(seat, session).with_name(VERDICTS_FILE)
 
 
+def linger_path(seat: Seat | None, session: str) -> Path:
+    """SESSION's linger log (`_linger.LOG_FILE`): beside its marks and
+    verdicts, as `verdicts_path` is made."""
+    from . import _linger
+    return marks_path(seat, session).with_name(_linger.LOG_FILE)
+
+
 def write_verdict(seat: Seat | None, session: str, record: dict) -> None:
     """Append ONE verdict RECORD (a JSON object, on one line)."""
     path = verdicts_path(seat, session)
@@ -1668,6 +1675,95 @@ def pager_required(seat: "Seat | None", session: str,
     if found is not None:
         return Required(found.on, found.source, tuple(ignored))
     return Required(False, "the default: no setting says required", tuple(ignored))
+
+
+@dataclass(frozen=True)
+class Linger:
+    """How many seconds a seat goes on being woken by lines with no name
+    after it is named or speaks, and what decided it. `ignored` holds each
+    setting that was there and decided nothing, in words a person can act on."""
+
+    seconds: int
+    source: str
+    ignored: tuple[str, ...] = ()
+
+
+def _linger_valid(value: object, limit: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= limit
+
+
+def linger(seat: "Seat | None", session: str,
+           env: dict[str, str] | None = None) -> Linger:
+    """The most specific layer holding a valid `linger` decides (session over
+    seat over host, each read through `_layer.read`); with none, the packaged
+    template's value. Valid: an int, not a bool, 0 to LINGER_MAX. Anything
+    else is not obeyed, goes into `ignored`, and the next layer down decides.
+    A layer that cannot be read is skipped and said. With the layered reader
+    missing, the host file alone is read, and that is said. Never raises."""
+    from . import _layer
+    from . import _settings as host_settings
+    key, limit = host_settings.LINGER_KEY, host_settings.LINGER_MAX
+    env = os.environ if env is None else env
+    ignored: list[str] = []
+    found: tuple[int, str] | None = None
+    reader_missing = False
+
+    def take(value: object, where: str) -> None:
+        nonlocal found
+        if _linger_valid(value, limit):
+            found = (value, f'"{key}": {json.dumps(value)} in {where}')
+        else:
+            ignored.append(f'"{key}": {json.dumps(value)} in {where} is ignored: only a '
+                           f"whole number of seconds from 0 to {limit} decides it")
+
+    try:
+        layers = _required_layers(seat, session, dict(env))
+    except _layer.LayerError as exc:
+        layers = []
+        if _layer.NOT_INSTALLED in str(exc):
+            reader_missing = True
+        else:
+            ignored.append(f"the seat and session layers could not be found ({exc})")
+    except Exception as exc:  # never raises
+        layers = []
+        ignored.append(f"the seat and session layers could not be found ({exc})")
+    for name, directory in layers:
+        try:
+            values, origins = _layer.read(directory, name)
+        except _layer.LayerError as exc:
+            if _layer.NOT_INSTALLED in str(exc):
+                reader_missing = True
+                break
+            ignored.append(f"the {name} layer is skipped: {exc}")
+            continue
+        except Exception as exc:  # never raises
+            ignored.append(f"the {name} layer is skipped: {exc}")
+            continue
+        if key not in values:
+            continue
+        where = origins.get(key) or str(directory / _layer.FILE)
+        take(values[key], where)
+    if reader_missing:
+        ignored.append("the layered reader (sessiontools.settings) is not installed, so only "
+                       "the host file was read")
+        found = None
+        try:
+            present, value, why = host_settings.host_value(key, env)
+            where = str(host_settings.path(env))
+        except Exception as exc:
+            present, value, why, where = False, None, f"the host file could not be read ({exc})", ""
+        if why:
+            ignored.append(why)
+        elif present:
+            take(value, where)
+    if found is not None:
+        return Linger(found[0], found[1], tuple(ignored))
+    default = host_settings.template_value(key)
+    if not _linger_valid(default, limit):
+        default = 0
+        ignored.append(f'the template holds no valid "{key}", so it is off')
+    return Linger(default, f'the default: "{key}": {json.dumps(default)} in the template',
+                  tuple(ignored))
 
 
 def _host_not_counted(held: tuple[object, str] | None = None) -> str:
@@ -2578,8 +2674,13 @@ def _postfix_maps(parameter: str) -> list[str] | None:
     """The hash:/lmdb: maps postfix reads for PARAMETER, or None if postconf
     could not say."""
     import subprocess
+
+    from ._postfix_tool import postfix_tool
+    tool = postfix_tool("postconf")
+    if tool is None:
+        return None
     try:
-        out = subprocess.run(["postconf", "-h", parameter], capture_output=True,
+        out = subprocess.run([tool, "-h", parameter], capture_output=True,
                              text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return None
@@ -2590,8 +2691,13 @@ def _postfix_maps(parameter: str) -> list[str] | None:
 def _postconf_value(parameter: str) -> str | None:
     """`postconf -h PARAMETER`, stripped; None if postconf could not say."""
     import subprocess
+
+    from ._postfix_tool import postfix_tool
+    tool = postfix_tool("postconf")
+    if tool is None:
+        return None
     try:
-        return subprocess.run(["postconf", "-h", parameter], capture_output=True,
+        return subprocess.run([tool, "-h", parameter], capture_output=True,
                               text=True, timeout=5).stdout.strip() or None
     except (OSError, subprocess.SubprocessError):
         return None
@@ -2644,12 +2750,113 @@ def box_via_map(name: str) -> tuple[Path, str] | None:
     return path, f"{key} -> {hit[1]}, in {hit[0]}{tagged}"
 
 
+def address_elsewhere(address: str, env: "dict[str, str] | None" = None) -> bool:
+    """Is ADDRESS `local@domain` with a DOMAIN that is not this host's? A
+    store's realm address is; `alpha@<this host>` and its FQDN form are not."""
+    from . import _host
+    local, _, domain = address.strip().lower().partition("@")
+    return bool(local and domain) and not _host.is_me(domain, env)
+
+
+def box_via_address(address: str, env: "dict[str, str] | None" = None
+                    ) -> tuple[Path, str] | None:
+    """NAME@DOMAIN, at a DOMAIN that is not this host's (a store's realm
+    address), resolved by the row that delivers it: postfix's compiled
+    virtual_mailbox_maps first, then the rows the generator prints now (a
+    store's realm row is printed before postfix serves the realm). The +ext
+    is stripped at the first `+`, as postfix does. (path, why) when the row
+    leads to a maildir under the mail root, else None: an address at this
+    host is never answered here. When the carrier is an MTA and postfix does
+    not serve DOMAIN on this host, WHY says so: the box is named, and mail
+    to the address cannot be delivered yet. The drop delivers by the
+    generator's rows, so on the drop nothing is added."""
+    import os
+    if not address_elsewhere(address, env):
+        return None
+    local, _, domain = address.strip().lower().partition("@")
+    local = local.split("+", 1)[0]
+    if not local or local.startswith("."):
+        return None
+    key, hit, base = f"{local}@{domain}", None, None
+    maps = _postfix_maps("virtual_mailbox_maps")
+    if maps:
+        hit = _postmap_lookup(key, maps)
+        if hit is not None:
+            b = _postconf_value("virtual_mailbox_base")
+            base = Path(b).expanduser() if b else None
+    if hit is None or base is None:
+        from . import _drop
+        e = os.environ if env is None else env
+        try:                         # the mailbox print alone: no alias map is read
+            root, _host_, gen, argv, _ = _drop._print_argv(e)
+            done = _drop._run_gen(gen, [*argv, "--print"], e)
+        except _drop.NotDelivered:
+            return None
+        value = _drop._rows(done.stdout).get(key) if done.returncode == 0 else None
+        if not value:
+            return None
+        hit, base = ("the generator's print", value[0]), root
+    root_, path = base.resolve(), (base / hit[1]).resolve()
+    if root_ not in path.parents or not (path / "new").is_dir():
+        return None
+    wait = ""
+    from . import _settings
+    if _settings.carrier(os.environ if env is None else env).kind == "mta":
+        served = (_postconf_value("virtual_mailbox_domains") or "").replace(",", " ").lower().split()
+        if domain not in served:
+            wait = (f"; postfix does not serve {domain} on this host yet, so mail to {key} "
+                    f"cannot be delivered")
+    return path, f"{key} -> {hit[1]}, in {hit[0]}{wait}"
+
+
+#: The file postmap opens for a map TYPE:PATH, by its type; a type not
+#: named here opens PATH itself (regexp, pcre, texthash).
+_MAP_SUFFIX = {"hash": ".db", "btree": ".db", "lmdb": ".lmdb", "cdb": ".cdb"}
+
+
+def _map_unreadable(m: str) -> bool:
+    """True when we may not read map M: neither the file postmap opens for
+    it nor its source is readable, and at least one of them is DENIED to us
+    (a permission error, not a missing file). postmap's fatal on such a map
+    exits only after postfix's one-second sleep, so each lookup cost a
+    second and found nothing: a seat that cannot read the agent maps paid
+    two seconds on every first listen. A missing map is kept, as is a map
+    that is not TYPE:/PATH: postmap answers those (a test's fake postmap
+    answers a path that does not exist)."""
+    kind, sep, path = m.partition(":")
+    if not sep or not path.startswith("/"):
+        return False
+    files = dict.fromkeys([path + _MAP_SUFFIX.get(kind, ""), path])
+    if any(os.access(f, os.R_OK) for f in files):
+        return False
+    return any(_denied(f) for f in files)
+
+
+def _denied(path: str) -> bool:
+    """PATH exists, or may exist, and we may not read it."""
+    try:
+        os.stat(path)
+    except PermissionError:
+        return True             # a directory on its way we may not search
+    except OSError:
+        return False            # not there: postmap says so, without a sleep
+    return not os.access(path, os.R_OK)
+
+
 def _postmap_lookup(key: str, maps: list[str]) -> tuple[str, str] | None:
-    """(map path, value) for the first map that resolves KEY, else None."""
+    """(map path, value) for the first map that resolves KEY, else None. A
+    map we cannot read is skipped, as its postmap fatal would be."""
     import subprocess
+
+    from ._postfix_tool import postfix_tool
+    tool = postfix_tool("postmap")
+    if tool is None:
+        return None
     for m in maps:
+        if _map_unreadable(m):
+            continue
         try:
-            res = subprocess.run(["postmap", "-q", key, m], capture_output=True, text=True,
+            res = subprocess.run([tool, "-q", key, m], capture_output=True, text=True,
                                  timeout=5)
         except (OSError, subprocess.SubprocessError):
             continue

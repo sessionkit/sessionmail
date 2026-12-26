@@ -40,11 +40,12 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 import pytest
+
+from _shorttmp import short_tmp
 
 from sessionmail import _launchd, seat_init as minter
 from test_sender import EX_OK, HOST, bin_dir, env, fake_sendmail, headers_of, root, sender, verifier  # noqa: F401
@@ -163,7 +164,7 @@ def two_seats(git_env, registry):  # noqa: F811
     """heard+airpods and heard, minted into ONE scratch registry, and one scratch
     ssh-agent holding both keys (the sender picks by CLAUDE_SESSION_PUB)."""
     seats = {a: mint(git_env, registry, a) for a in (PLUS, "heard")}
-    d = tempfile.mkdtemp(prefix="sm-plus-", dir="/tmp")           # a short socket path
+    d = short_tmp("sm-plus-")           # a short socket path
     out = subprocess.run(["ssh-agent", "-s", "-a", os.path.join(d, "s")], check=True,
                          capture_output=True, text=True).stdout
     sock = re.search(r"SSH_AUTH_SOCK=([^;]+);", out).group(1)

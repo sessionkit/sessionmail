@@ -27,9 +27,12 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -110,10 +113,14 @@ sys.exit(1)
 FAKE_NOTMUCH = """\
 import json, os, sys, time
 data = sys.stdin.read()
+try:
+    cwd = os.getcwd()
+except OSError:
+    cwd = None
 with open({rec!r}, "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "home": os.environ.get("HOME"),
                         "config": os.environ.get("NOTMUCH_CONFIG"),
-                        "cwd": os.getcwd(), "stdin": data}}) + "\\n")
+                        "cwd": cwd, "stdin": data}}) + "\\n")
 mode = {mode!r}
 if mode == "hang":
     time.sleep(60)
@@ -141,7 +148,9 @@ class Host:
         self.notmuch = NOTMUCH
         self.env = {"PATH": PIPE_PATH,
                     "NM_DELIVER_POSTCONF": str(self.postconf),
-                    "NM_DELIVER_POSTMAP": str(self.postmap)}
+                    "NM_DELIVER_POSTMAP": str(self.postmap),
+                    "NM_DELIVER_SLOT_DIR": str(tmp),     # not beside the package's own copy
+                    "TMPDIR": tempfile.gettempdir()}
 
     def save(self) -> None:
         self.cfg_path.write_text(json.dumps(self.cfg))
@@ -293,7 +302,12 @@ def test_a_held_write_lock_is_waited_out_then_delivered(tmp_path):
         time.sleep(1.5)
         assert wrapper.poll() is None, "insert did not wait on the held lock"
         assert db.files() == [], "a file landed while the lock was held"
-        out, err = wrapper.communicate(timeout=60)
+        # Not communicate(): with stdin closed above it raises "ValueError:
+        # I/O operation on closed file" on Python 3.11 and 3.12, which flush
+        # stdin first (3.13 ignores a closed one). The wrapper prints a few
+        # lines at most, so reading after the wait cannot fill a pipe.
+        wrapper.wait(timeout=60)
+        out, err = wrapper.stdout.read(), wrapper.stderr.read()
     finally:
         holder.wait(timeout=30)
     assert wrapper.returncode == 0, out + err
@@ -318,6 +332,7 @@ def test_new_tags_without_unread_files_into_cur(tmp_path):
 # Fake notmuch: the contract around insert
 
 
+@pytest.mark.needs_host
 def test_the_insert_it_runs_and_the_environment_it_builds(tmp_path):
     """Only PATH and the test seams in the environment, as under pipe(8):
     HOME comes from passwd, cwd is HOME, the message reaches notmuch's stdin
@@ -334,6 +349,23 @@ def test_the_insert_it_runs_and_the_environment_it_builds(tmp_path):
     assert call["home"] == home
     assert os.path.realpath(call["cwd"]) == os.path.realpath(home)
     assert "body of env@example.invalid" in call["stdin"]
+
+
+def test_the_fake_notmuch_records_no_cwd_when_it_cannot_read_it(tmp_path):
+    rec = tmp_path / "rec.jsonl"
+    text = FAKE_NOTMUCH.format(rec=str(rec), mode="ok")
+    prelude = (
+        "import os, sys\n"
+        "def _deny():\n"
+        "    raise PermissionError(1, 'Operation not permitted')\n"
+        "os.getcwd = _deny\n"
+        "exec(compile(sys.argv[1], 'fake', 'exec'))\n"
+    )
+    run = subprocess.run([sys.executable, "-c", prelude, text, "insert"],
+                         input="x", capture_output=True, text=True, cwd=tmp_path)
+    assert run.returncode == 0, run.stderr
+    (line,) = rec.read_text().splitlines()
+    assert json.loads(line)["cwd"] is None
 
 
 @pytest.mark.parametrize("value", ["../x/", "/abs/agents/x/", "agents/alpha", "agents/../x/",
@@ -405,6 +437,87 @@ def test_an_insert_that_hangs_is_killed_at_the_timeout_and_deferred(tmp_path):
     assert run.returncode == 75, run.stdout
     assert run.stdout.startswith("4.4.1 "), run.stdout
     assert took < 10, f"took {took:.1f}s"
+
+
+needs_lockf = pytest.mark.skipif(not os.access("/usr/bin/lockf", os.X_OK),
+                                 reason="the gate needs lockf, which this host has not")
+
+
+@needs_lockf
+def test_only_so_many_deliveries_work_at_once(tmp_path):
+    """Two slots, six mails that each take 0.4 s: never three at once, and
+    each arrives with its own body."""
+    host = Host(tmp_path)
+    host.fake_notmuch()
+    log = tmp_path / "work.log"
+    Path(host.notmuch).write_text(f"""\
+#!/bin/sh
+echo in >> {log}
+cat > {tmp_path}/body.$$
+sleep 0.4
+echo out >> {log}
+""")
+    host.row("alpha@host-a", "agents/alpha/")
+    with ThreadPoolExecutor(6) as pool:
+        runs = list(pool.map(lambda i: host.deliver(
+            "alpha@host-a", msgid=f"g{i}@example.invalid", extra={"NM_DELIVER_SLOTS": "2"}), range(6)))
+    assert [r.returncode for r in runs] == [0] * 6, [r.stdout for r in runs]
+    at_once = peak = 0
+    for line in log.read_text().split():
+        at_once += 1 if line == "in" else -1
+        peak = max(peak, at_once)
+    assert log.read_text().split().count("in") == 6
+    assert peak <= 2, f"{peak} worked at once"
+    bodies = "".join(p.read_text() for p in tmp_path.glob("body.*"))
+    assert all(bodies.count(f"body of g{i}@") == 1 for i in range(6))
+
+
+@needs_lockf
+def test_a_delivery_with_no_slot_free_is_deferred(tmp_path):
+    host = Host(tmp_path)
+    host.fake_notmuch()
+    host.row("alpha@host-a", "agents/alpha/")
+    extra = {"NM_DELIVER_SLOTS": "1", "NM_DELIVER_SLOT_WAIT": "1"}
+    with subprocess.Popen(["/usr/bin/lockf", "-k", str(tmp_path / ".slot.0"), "/bin/sh", "-c", "echo held; sleep 30"],
+                          stdout=subprocess.PIPE, start_new_session=True) as holder:
+        try:
+            assert holder.stdout.readline() == b"held\n"
+            run = host.deliver("alpha@host-a", extra=extra, timeout=20)
+        finally:
+            os.killpg(holder.pid, signal.SIGKILL)
+    assert run.returncode == 75, run.stdout
+    assert host.calls() == []
+
+
+@needs_lockf
+@pytest.mark.parametrize("how, rc", [("the slot's file cannot be opened", 73), ("the script is killed", 70)])
+def test_what_lockf_itself_says_defers_and_never_bounces(tmp_path, how, rc):
+    host = Host(tmp_path)
+    host.fake_notmuch()
+    host.row("alpha@host-a", "agents/alpha/")
+    if rc == 73:
+        (tmp_path / ".slot.0").touch(mode=0)
+    else:
+        # up from here to the process that lockf started, which is the script
+        host.postconf.write_text("""\
+#!/bin/sh
+p=$$
+while up=$(ps -o ppid= -p $p); up=$((up)); [ $up -gt 1 ]; do
+  case $(ps -o comm= -p $up) in *lockf) kill -9 $p; exit ;; esac
+  p=$up
+done
+""")
+    run = host.deliver("alpha@host-a", extra={"NM_DELIVER_SLOTS": "1"})
+    assert (run.returncode, run.stdout) == (75, f"4.3.0 nm-deliver: slot 0 ended with {rc}; deferred\n")
+
+
+def test_a_folder_we_may_not_write_means_no_gate(tmp_path):
+    host = Host(tmp_path)
+    host.fake_notmuch()
+    host.row("alpha@host-a", "agents/alpha/")
+    run = host.deliver("alpha@host-a", extra={"NM_DELIVER_SLOT_DIR": str(tmp_path / "nowhere")})
+    assert run.returncode == 0, run.stdout
+    assert len(host.calls()) == 1
 
 
 def test_a_failed_map_lookup_defers(tmp_path):

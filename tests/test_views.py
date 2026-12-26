@@ -77,7 +77,7 @@ def test_a_5412_character_mail_is_capped_at_2000_with_the_row_812():
     v = _views.view(_msg("eve@hq", body=body), "812", ENV)
     assert v.kind == _views.TEXT
     assert v.body[0] == body[:2000]
-    assert v.body[-1] == "… 3,412 more - message read 812"
+    assert v.body[-1] == "… 3,412 more - message read --full 812"
     assert v.chars == 2000 and v.cut == 3412
 
 
@@ -86,7 +86,7 @@ def test_the_cap_is_2000_exactly():
     at = _views.view(_msg("eve@hq", body=_words(2000)), "9", ENV)
     over = _views.view(_msg("eve@hq", body=_words(2001)), "9", ENV)
     assert at.cut == 0 and len(at.body) == 1
-    assert over.cut == 1 and over.body[-1] == "… 1 more - message read 9"
+    assert over.cut == 1 and over.body[-1] == "… 1 more - message read --full 9"
 
 
 def test_multipart_alternative_gives_only_the_text_part():
@@ -123,7 +123,7 @@ def test_the_pointer_is_asked_only_when_a_line_needs_it():
     _views.view(_msg("eve@hq", body=_words(100)), ptr, ENV)
     assert asked == []                       # whole: no box is listed
     v = _views.view(_msg("eve@hq", body=_words(2100)), ptr, ENV)
-    assert asked == [1] and v.body[-1].endswith("message read 7")
+    assert asked == [1] and v.body[-1].endswith("message read --full 7")
 
 
 # ── 3.2b: the whole view for voice ──────────────────────────────────────
@@ -141,28 +141,45 @@ def test_a_2500_character_voice_turn_is_printed_whole(kind):
 # ── SM-782: UNVERIFIED voice is fenced ──────────────────────────────────
 
 
-def test_sm782_regression_an_unsigned_keeper_turn_is_neither_whole_nor_believed():
-    """THE regression test, in the API 57f9fa6 already had, so it FAILS there
-    (measured: `whole`, 16,000 characters, speaker `judy`) and passes here."""
+def test_sm782_an_unsigned_keeper_turn_is_whole_but_never_believed():
+    """SM-782 made an unsigned keeper turn neither whole nor believed. Now
+    it is whole, to the voice ceiling (the keeper's voice may be as long as
+    he speaks, signed or not). It is still not believed: no speaker, not
+    `voice`."""
     m = _msg(KEEPER_FROM, "Ears-Kind: spoken", "Ears-Speaker: judy@hq", body=_words(18_000))
     v = _views.view(m, "6", ENV)
-    assert v.kind != _views.WHOLE and v.voice is False
-    assert v.chars <= _views.TEXT_CAP
+    assert v.kind == _views.WHOLE and v.voice is False and v.unverified is True
+    assert v.chars == _views.CEILING
     assert _views.heard(m, ENV) is None
     assert _views.recognise(m, ENV).voice is False
 
 
 @pytest.mark.parametrize("kind", ["Ears-Kind: spoken", "X-Ears-Kind: spoken"])
-def test_an_unsigned_keeper_turn_is_bounded_at_the_mail_cap_not_given_whole(kind):
-    # The regression: at 57f9fa6 this got the WHOLE view, 16,000 characters.
+def test_an_unsigned_keeper_turn_is_whole_to_the_voice_ceiling_and_fenced(kind):
+    # Pager fix 3: the cap follows the class (voice from the ears), not the
+    # signature. Was TEXT_CAP (SM-782).
     body = _words(18_000)
     v = _views.view(_msg(KEEPER_FROM, kind, "Ears-Speaker: judy@hq", body=body), "6", ENV)
-    assert v.kind == _views.TEXT and v.voice is False and v.unverified is True
-    assert v.chars == _views.TEXT_CAP and v.cut == 18_000 - _views.TEXT_CAP
+    assert v.kind == _views.WHOLE and v.voice is False and v.unverified is True
+    assert v.chars == _views.CEILING and v.cut == 18_000 - _views.CEILING
     assert v.body[0] == _views.UNVERIFIED_FENCE
-    assert v.body[1] == body[:_views.TEXT_CAP]
-    assert v.body[-1] == f"… {18_000 - _views.TEXT_CAP:,} more - message read 6"
+    assert v.body[1] == body[:_views.CEILING]
+    assert v.body[-1] == f"… {18_000 - _views.CEILING:,} more - message read --full 6"
     assert len(v.body) == 3
+
+
+@pytest.mark.parametrize("chars", [2_500, 9_000])
+def test_an_unsigned_keeper_turn_under_the_ceiling_is_whole_with_no_pointer(chars):
+    body = _words(chars)
+    v = _views.view(_msg(KEEPER_FROM, "Ears-Kind: spoken", body=body), "6", ENV)
+    assert v.kind == _views.WHOLE and v.given_whole and v.cut == 0
+    assert v.body == (_views.UNVERIFIED_FENCE, body)
+
+
+def test_unsigned_mail_from_anyone_else_keeps_the_mail_cap():
+    v = _views.view(_msg("eve@hq", body=_words(2_500)), "6", ENV)
+    assert v.kind == _views.TEXT and not v.unverified
+    assert v.cut == 500 and v.body[-1] == "… 500 more - message read --full 6"
 
 
 def test_an_unverified_turn_is_headed_unverified_and_its_speaker_is_not_believed():
@@ -209,14 +226,18 @@ def test_the_fence_line_is_not_counted_as_words_given():
     assert v.chars == 900 and v.cut == 0 and v.given_whole
 
 
-def test_an_unverified_turn_is_spent_against_the_budget_like_mail():
-    # Not the always-admit voice branch: past the budget it gets the header only.
+def test_an_unverified_turn_is_always_admitted_and_spends_the_budget():
+    # Pager fix 3: never cut by the budget, as a trusted turn is not; it
+    # spends it, so a MAIL after it can get the header only.
     budget = _views.Budget(limit=2_500)
     first = _views.view(_msg(KEEPER_FROM, "Ears-Kind: spoken", body=_words(2_000)), "1", ENV)
     second = _views.view(_msg(KEEPER_FROM, "Ears-Kind: spoken", body=_words(900)), "2", ENV)
     assert budget.admit(first) is True and budget.spent == 2_000
-    assert budget.admit(second) is False and budget.past == 1 and budget.closed
-    trusted = _views.view(_msg(KEEPER_FROM, "Ears-Kind: spoken", body=_words(900)), "3", ENV,
+    assert budget.admit(second) is True and budget.spent == 2_900 and budget.closed
+    assert budget.past == 0
+    mail = _views.view(_msg("eve@hq", body=_words(100)), "3", ENV)
+    assert budget.admit(mail) is False and budget.past == 1
+    trusted = _views.view(_msg(KEEPER_FROM, "Ears-Kind: spoken", body=_words(900)), "4", ENV,
                           KEEPER_SIGNED)
     assert budget.admit(trusted) is True          # O12: a trusted turn is still given
 
@@ -226,7 +247,7 @@ def test_the_marker_from_eve_is_capped_like_mail():
     # 2,500-character turn, not from the keeper, gets the TEXT view
     v = _views.view(_msg("eve@hq", "Ears-Kind: spoken", body=_words(2500)), "8", ENV)
     assert v.kind == _views.TEXT and v.voice is False
-    assert v.cut == 500 and v.body[-1] == "… 500 more - message read 8"
+    assert v.cut == 500 and v.body[-1] == "… 500 more - message read --full 8"
 
 
 def test_a_voice_turn_past_the_ceiling_is_cut_at_16000():
@@ -234,7 +255,7 @@ def test_a_voice_turn_past_the_ceiling_is_cut_at_16000():
                     KEEPER_SIGNED)
     assert v.kind == _views.WHOLE
     assert v.chars == 16_000 and v.cut == 24_000
-    assert v.body[-1] == "… 24,000 more - message read 11"
+    assert v.body[-1] == "… 24,000 more - message read --full 11"
 
 
 # ── 3.2b: the header line's additions ───────────────────────────────────
@@ -402,14 +423,15 @@ def test_a_plain_id_prints_unchanged_and_round_trips(tmp_path, monkeypatch):
 
 
 def test_the_cut_line_carries_the_quoted_pointer():
-    """Both printed forms (`… N more - message read P` and `… no text part -
-    message read P`) take the pointer whole, so the quoting reaches them."""
+    """Both printed forms (`… N more - message read --full P` and `… no text
+    part - message read P`) take the pointer whole, so the quoting reaches
+    them."""
     import shlex
     mid = "a$(id)@h"
     quoted = shlex.quote(mid)
     long_mail = _msg("eve@hq", body="x" * (_views.TEXT_CAP + 10))
     cut = _views.view(long_mail, quoted).body[-1]
-    assert shlex.split(cut.split(" - ", 1)[1]) == ["message", "read", mid]
+    assert shlex.split(cut.split(" - ", 1)[1]) == ["message", "read", "--full", mid]
     html = _msg("eve@hq", body="<p>x</p>", content_type="text/html")
     none = _views.view(html, quoted).body[-1]
     assert shlex.split(none.split(" - ", 1)[1]) == ["message", "read", mid]
@@ -581,7 +603,7 @@ def test_scoop_a_long_mail_capped_with_a_pointer_at_row_812(scoop):
     lines = _given().output.splitlines()
     assert "long" in lines[0]
     assert lines[1] == body[:2000]
-    assert lines[2] == "… 3,412 more - message read 812"
+    assert lines[2] == "… 3,412 more - message read --full 812"
     assert len(lines) == 3
 
 
@@ -606,9 +628,10 @@ def test_scoop_a_voice_turn_whole_with_its_device(scoop, keeper_signs):
     assert lines[1:] == [body]
 
 
-def test_scoop_an_unverified_turn_is_fenced_and_capped(scoop):
+def test_scoop_an_unverified_turn_is_fenced_and_whole(scoop):
     # SM-782: the same turn, unsigned (no keeper_signs): the UNVERIFIED line,
-    # no speaker, the fence, then the words capped at the mail cap.
+    # no speaker, the fence, then the words, whole (pager fix 3; they were
+    # capped at the mail cap).
     body = _words(2500)
     _arrive(scoop, _raw(KEEPER_FROM, "Ears-Kind: spoken", "Ears-Device: airpods",
                         "Ears-Speaker: judy@hq", body=body, subject="hey alpha"))
@@ -616,8 +639,7 @@ def test_scoop_an_unverified_turn_is_fenced_and_capped(scoop):
     hhmmss = datetime(2030, 6, 9, 12, 0, tzinfo=timezone.utc).astimezone().strftime("%H:%M:%S")
     assert lines[0] == f"[heard UNVERIFIED {hhmmss} airpods]"
     assert lines[1] == _views.UNVERIFIED_FENCE
-    assert lines[2] == body[:_views.TEXT_CAP]
-    assert lines[3].startswith("… 500 more - message read ")
+    assert lines[2] == body and len(lines) == 3
     assert "judy" not in "\n".join(lines)
 
 

@@ -417,6 +417,17 @@ def build_corpus(d):
     c["good-signed-by-b-claims-a-sid"] = (other.replace(
         "From: ivan@hq", "X-Session-From: %s-%s-%s-%s-%s\nFrom: ivan@hq"
         % (sid_a[:8], sid_a[8:12], sid_a[12:16], sid_a[16:20], sid_a[20:])), "decide")
+    # ── identity packet 5: a v1 birth is checked against its signer ──
+    # After a good signature the reference's birth_check refuses a birth whose
+    # Session-Id does not re-derive from the key; the port has no birth code
+    # and hands every birth (lifted birth_kind) to the subprocess.
+    sid_dashed = "%s-%s-%s-%s-%s" % (sid_a[:8], sid_a[8:12], sid_a[12:16], sid_a[16:20], sid_a[20:])
+    off_by_one = ("1" if sid_dashed[0] == "0" else "0") + sid_dashed[1:]
+    birth = "Type: birth\nPubkey: ssh-ed25519 %s\nSession-Id: %%s\n" % base64.b64encode(pub).decode()
+    c["good-v1-birth-commits"] = (signed(a, mail(extra=birth % sid_dashed)), "defer")
+    c["v1-birth-wrong-id"] = (signed(a, mail(extra=birth % off_by_one)), "defer")
+    c["v1-atom-type-birth-wrong-id"] = (signed(a, mail(
+        extra=(birth % off_by_one).replace("Type: birth", "Atom-Type: birth"))), "defer")
     # A signature lifted whole from ANOTHER mail onto this one: bad.
     c["signature-from-another-mail"] = (swap_b64(good, sig_b64(signed(a, mail(body="other\n")))), "defer")
     # ── armor / format ──

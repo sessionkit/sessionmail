@@ -415,6 +415,19 @@ def test_a_bad_signature_is_still_named_first(rig, py):
     assert t.stdout.strip() == "TRUST: FAIL leg=1-signature reason=bad-signature"
 
 
+
+def test_a_v1_verify_leaves_no_temp_file(rig, tmp_path, monkeypatch):
+    """The .sig and .allowed files go once ssh-keygen has read them, on a good
+    verdict and on a bad signature's early exit; before, every v1 verify left
+    both in $TMPDIR."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    good = rig.run(single(rig), "python3")
+    assert good.returncode == 0, good.stdout + good.stderr
+    bad = rig.run(single(rig).replace(b"Alice", b"Alicf"), "python3")
+    assert bad.returncode == 1, bad.stdout + bad.stderr
+    assert sorted(p.name for p in tmp_path.iterdir()) == []
+
+
 # ── the function, directly (both interpreters agree on every vector) ─────────
 
 def _defects_under(python: str, raws: dict[str, bytes], tmp: Path) -> dict:

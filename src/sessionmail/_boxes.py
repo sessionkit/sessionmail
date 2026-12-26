@@ -10,7 +10,10 @@ directory under the root is a flat box; a directory holding the store
 marker is a STORE directory whose children are project boxes, and is itself
 a box only when it holds a maildir. Unlike the map, a directory is listed
 only if it IS a maildir (`new/` and `cur/`, as `_maildir.resolve_box` asks),
-so a stray folder is never called a box.
+so a stray folder is never called a box. A box INSIDE a box (`message setup
+--box NAME --inside PARENT`) is a folder directly in a seat's or a project's
+box that holds the mark `.box` and the whole maildir: the map's `inside`
+rows, one level only, addressed by its own name.
 
 The subscribers come from `_subscription.scan`, the one reader, never a
 copy of it: seat subscriptions always, session subscriptions only for the
@@ -43,7 +46,16 @@ _SESSION = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 #: The maildir's own leaves: never a project, even under a store.
 _LEAVES = {"new", "cur", "tmp"}
 
-KINDS = ("seat", "project", "store", "session")
+#: The file that makes a folder directly inside a box a box of its own:
+#: `vmailbox-gen`'s `inside_rows` reads it, `message setup --inside` writes
+#: it. Its PRESENCE is the mark; its lines are for a reader.
+BOX_MARK = ".box"
+
+#: A folder the map never looks inside: `inside_rows`' own `case` pattern,
+#: a session id's shape by length and dashes (most of the boxes on a host).
+_NEVER_A_PARENT = "????????-????-????-????-????????????"
+
+KINDS = ("seat", "project", "store", "inside", "session")
 
 
 def is_session_id(name: str) -> bool:
@@ -55,7 +67,7 @@ class Box:
     """One box: its name as `message box path` takes it, its kind, where it
     is, when mail last moved in it, and who else receives its mail."""
 
-    name: str                 # `alice`, `example/sessionmail`, `example`
+    name: str                 # `alice`, `example/sessionmail`, `example`, `alice/notes`
     kind: str                 # one of KINDS
     path: Path
     mtime: float              # newest of new/ and cur/: the last delivery or read
@@ -65,7 +77,8 @@ class Box:
     @property
     def address(self) -> str:
         """The local part postfix delivers to this box by: a project is
-        addressed by its own name, not `<store>/<project>`."""
+        addressed by its own name, not `<store>/<project>`, and so is a box
+        inside a box."""
         return self.name.rsplit("/", 1)[-1]
 
 
@@ -93,8 +106,29 @@ def _children(d: Path) -> list[Path]:
         return []
 
 
+def _inside(parent: Box) -> list[Box]:
+    """The boxes directly inside PARENT's folder, as the map's `inside_rows`
+    finds them: a child holding BOX_MARK and the whole triad, never under a
+    folder shaped like a session id, one level only. Named
+    `<parent>/<child>`; addressed by the child's own name."""
+    if fnmatchcase(parent.path.name, _NEVER_A_PARENT):
+        return []
+    out: list[Box] = []
+    for p in _children(parent.path):
+        if p.name in _LEAVES:
+            continue
+        try:
+            marked = (p / BOX_MARK).is_file() and _is_maildir(p) and (p / "tmp").is_dir()
+        except OSError:
+            marked = False
+        if marked:
+            out.append(Box(f"{parent.name}/{p.name}", "inside", p, _mtime(p)))
+    return out
+
+
 def walk(root: Path) -> list[Box]:
-    """Every box under ROOT, every kind, in name order."""
+    """Every box under ROOT, every kind, in name order (a box inside a box
+    follows its parent)."""
     out: list[Box] = []
     for d in _children(root):
         if (d / STORE_MARKER).exists():
@@ -102,11 +136,13 @@ def walk(root: Path) -> list[Box]:
                 out.append(Box(d.name, "store", d, _mtime(d)))
             for p in _children(d):
                 if p.name not in _LEAVES and _is_maildir(p):
-                    out.append(Box(f"{d.name}/{p.name}", "project", p, _mtime(p)))
+                    project = Box(f"{d.name}/{p.name}", "project", p, _mtime(p))
+                    out += [project, *_inside(project)]
             continue
         if _is_maildir(d):
             kind = "session" if is_session_id(d.name) else "seat"
-            out.append(Box(d.name, kind, d, _mtime(d)))
+            box = Box(d.name, kind, d, _mtime(d))
+            out += [box, *_inside(box)]
     return out
 
 
@@ -122,7 +158,8 @@ def refusal(box: str) -> str:
     `/`, a `+` beside a `/`, an empty base or tag, or a second `+` is no
     address; and `<x>+memory` is claimed by the box alone (its identity row),
     never subscribed. What is left is RESOLUTION (a store holding the
-    project, a maildir for the box or its base), which needs a root.
+    project, a maildir for the box or its base), which needs a root. A box
+    inside a box is subscribed to by its bare name, never `<parent>/<name>`.
 
     The ONE Python copy of that bash rule: `message box list` names no
     subscriber the map would not copy, and `message subscription add`
@@ -196,7 +233,9 @@ def routed(boxes: list[Box], scan: _subscription.Scan) -> list[Routed]:
     `resolve_box` tries `<root>/<name>` first, then a project or store
     addressed by that name; `<base>+<tag>` lands on its base, under the tag,
     because only mail to that tag reaches the subscriber."""
-    by_name = {b.name.lower(): b for b in boxes}
+    # `sub_address` takes `a/b` only as a project of a marked store: a box
+    # inside a box is found by its bare name (`by_address`), never by its path.
+    by_name = {b.name.lower(): b for b in boxes if b.kind != "inside"}
     by_address: dict[str, Box] = {}
     for b in sorted(boxes, key=lambda b: (b.kind != "seat" and b.kind != "session", b.name)):
         by_address.setdefault(b.address.lower(), b)
@@ -465,7 +504,7 @@ def refusal_text(u: Unresolved, prog: str = "") -> str:
             f"for a session on another host, use its full id")
 
 
-__all__ = ["AMBIGUOUS_SHOW", "Box", "FULL_ID", "KINDS", "OWNER_CHARS", "Resolved", "Routed",
+__all__ = ["AMBIGUOUS_SHOW", "BOX_MARK", "Box", "FULL_ID", "KINDS", "OWNER_CHARS", "Resolved", "Routed",
            "SHORT_MIN", "SOURCES", "STORE_MARKER", "UUID_TEMPLATE", "Unresolved", "attach",
            "is_session_id", "listing", "live_sessions", "matches", "owner_kept", "refusal",
            "refusal_text", "resolve_session", "routed", "row", "short_form", "short_of", "starting",

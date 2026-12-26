@@ -19,6 +19,10 @@ The rule, whole. A mail is in exactly ONE of three states:
      FQDN, as the alias generator writes every row). A marked mail From that
      address is UNVERIFIED voice: an unsigned `From:` is something any local
      process can write (`sendmail -t`), so it is never believed on its own.
+     A call's line is voice too: the call bridge's address is ONE named
+     value, `BRIDGE = "-chat"`, passing a `From:` `<seat>-chat@<host>` (a
+     non-empty seat, no `+`, this host in either form); a marked mail From
+     it is UNVERIFIED voice, never trusted (the `signed` seam is not asked).
      Every heard mail is unverified today: the keeper does not sign yet
      (the producer's half, not this package's).
   3. TRUSTED voice is a marked mail From the keeper's address that the
@@ -67,6 +71,11 @@ from ._sender import host_of
 #: was renamed from `ears`: the mailbox is called heard), so a keeper turn no longer
 #: lands in the `ears` ask box.
 KEEPER = "heard"
+
+#: The call bridge's address: ONE named value, in ONE place. A call's line
+#: is mailed From `SEAT-chat@HOST` (the bot's seat), so the local part is a
+#: non-empty seat then this suffix, with no `+`.
+BRIDGE = "-chat"
 
 #: O22 (F): a TRUSTED voice body is given whole up to this many characters.
 CEILING = 16_000
@@ -152,6 +161,13 @@ def _is_keeper(address: str, hosts: tuple[str, ...]) -> bool:
     return base == KEEPER and bool(plus) and bool(tag)
 
 
+def _is_bridge(address: str, hosts: tuple[str, ...]) -> bool:
+    local, at, domain = address.rpartition("@")
+    if not at or domain.lower() not in hosts:
+        return False
+    return local.endswith(BRIDGE) and len(local) > len(BRIDGE) and "+" not in local
+
+
 def keeper_sent(msg: Message, env: Mapping[str, str] | None = None) -> bool:
     """True when MSG's `From:` is the keeper's address at this host. The
     ADDRESS half of the test only: an unsigned `From:` is never trust on its
@@ -204,6 +220,10 @@ class Voice:
 UNVERIFIED_REASON = "unverified voice (From the keeper's address, no keeper signature)"
 
 
+#: Why a marked bridge-From mail is unverified: it is never trusted.
+UNVERIFIED_BRIDGE_REASON = "unverified voice (From a call bridge's address)"
+
+
 def recognise(msg: Message, env: Mapping[str, str] | None = None,
               signed: Signed | None = None) -> Voice:
     """Which of the three states MSG is in (see the module doc).
@@ -215,6 +235,8 @@ def recognise(msg: Message, env: Mapping[str, str] | None = None,
     sender = _sender(msg)
     if not kind.present:
         reason, state = "no Ears-Kind", PLAIN
+    elif sender is not None and _is_bridge(sender, host_forms(env)):
+        reason, state = UNVERIFIED_BRIDGE_REASON, UNVERIFIED
     elif sender is None or not _is_keeper(sender, host_forms(env)):
         reason, state = f"Ears-Kind, but not the keeper ({sender or 'no single From'})", PLAIN
     elif _asked(signed, msg):
@@ -349,12 +371,21 @@ class Whole:
     more_line: str | None
 
 
+#: The command a cut line names for the rest, so one call reads it. A bare
+#: `message read` stops at 40 lines or 1,600 characters, less than the
+#: ride gave, so the pointer always cost a second call with `--full`.
+#: `--full` goes BEFORE the row: a pointer may be `-- ID` (an id that starts
+#: with `-`), and after `--` a flag is read as an id.
+READ_ALL = "message read --full"
+
+
 def whole(body: str, row: int | str, ceiling: int = CEILING) -> Whole:
     """BODY given whole up to CEILING characters; past it, the first CEILING
-    and one line: `… N more - message read ROW` (the text view's pointer, so a reader
-    meets one shape of "the rest is here")."""
+    and one line: `… N more - message read --full ROW` (the text view's
+    pointer, so a reader meets one shape of "the rest is here", and one
+    call reads it all)."""
     if len(body) <= ceiling:
         return Whole(text=body, cut=0, more_line=None)
     cut = len(body) - ceiling
-    line = f"… {cut:,} more - message read {row}"
+    line = f"… {cut:,} more - {READ_ALL} {row}"
     return Whole(text=f"{body[:ceiling]}\n{line}", cut=cut, more_line=line)

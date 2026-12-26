@@ -123,8 +123,11 @@ class Fleet:
         # `<home>/sessions/<sid>` is a symlink into its session dir's `mail/`,
         # and the owners walk (the generator's input) reads through it. Since
         # 3.3b a session's subscriptions are its map: `sessions/<sid>#<box>`.
-        old = [str(p.relative_to(self.home))
-               for p in self.home.rglob("subscriptions/*", recurse_symlinks=True)]
+        # os.walk, not rglob(recurse_symlinks=True): that keyword is 3.13's,
+        # and requires-python is >=3.11 (a 3.12 venv failed 52 rows on it).
+        old = [str((Path(d) / n).relative_to(self.home))
+               for d, dirs, names in os.walk(self.home, followlinks=True)
+               if Path(d).name == "subscriptions" for n in dirs + names]
         root = self.userhome / ".session" / "sessions"
         maps = [f"sessions/{d.name}#{box}" for d in (root.iterdir() if root.is_dir() else [])
                 for box in session_boxes(d.name, self.userhome)]

@@ -161,7 +161,8 @@ def test_host_mode_with_no_env_hands_the_child_the_profile(fake, monkeypatch, mo
     real = subprocess.run
 
     def spy(argv, **kw):
-        seen.append(kw.get("env", "absent"))
+        if argv[0] == fake.path:          # the oracle, not `atom root` (S12b)
+            seen.append(kw.get("env", "absent"))
         return real(argv, **kw)
 
     monkeypatch.setattr(_mhs.subprocess, "run", spy)

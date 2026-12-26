@@ -121,6 +121,7 @@ def scratch(tmp_path, monkeypatch):
 # ── the acceptance test: a real mark, a scratch session dir ────────────────
 
 @needs_st98
+@pytest.mark.needs_host
 def test_a_valid_mark_on_a_busy_live_sidecar_pages_at_T0(scratch):
     """busy sidecar (a background agent keeps it busy) + a valid v1
     turn-ended mark + a live pid: the page age is 0, the wake path's own
@@ -133,6 +134,7 @@ def test_a_valid_mark_on_a_busy_live_sidecar_pages_at_T0(scratch):
 
 
 @needs_st98
+@pytest.mark.needs_host
 def test_the_same_seat_with_no_mark_waits_the_running_age_exactly_as_today(scratch):
     scratch.sidecar(updated_ago=30)
     assert _seat.idle_seconds(SID) == 0.0
@@ -142,6 +144,7 @@ def test_the_same_seat_with_no_mark_waits_the_running_age_exactly_as_today(scrat
 
 @needs_st98
 @pytest.mark.parametrize("case", ["stale", "dead-pid", "bad-version"])
+@pytest.mark.needs_host
 def test_a_mark_that_does_not_count_is_today(scratch, case):
     """sessiontools' own guards, seen from the pager: a mark older than the
     sidecar's last status write, a sidecar whose process is gone, a mark of
@@ -159,6 +162,7 @@ def test_a_mark_that_does_not_count_is_today(scratch, case):
 
 
 @needs_st98
+@pytest.mark.needs_host
 def test_the_banner_names_the_rule_from_a_real_mark(scratch):
     scratch.sidecar(updated_ago=30)
     scratch.mark(ago=5)

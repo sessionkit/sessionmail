@@ -251,7 +251,7 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> int:
     (NEEDS_NOTMUCH) returns EX_REFUSED the same way, one line saying so."""
     verb = verb_of(argv, env)
     if verb not in NO_INDEX:
-        resolved = _index.resolve(os.environ if env is None else env)
+        resolved = _index.resolve(_index.memory_env(os.environ if env is None else env))
         if resolved.refused:
             _emit(sys.stderr, f"memory {verb or argv[0]}: {resolved.refusal}\n".encode())
             if verb not in DEGRADES:

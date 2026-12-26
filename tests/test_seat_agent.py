@@ -22,12 +22,13 @@ import shutil
 import signal
 import socket
 import subprocess
-import tempfile
 import time
 import tomllib
 from pathlib import Path
 
 import pytest
+
+from _shorttmp import short_tmp
 
 from test_sender import EX_OK, EX_REFUSED, bin_dir, env, fake_sendmail, headers_of, root, sender, verifier  # noqa: F401
 from test_seat_init import MESSAGE, git_env, registry, seat_init, tools  # noqa: F401
@@ -60,7 +61,7 @@ def agents_on(sock: str) -> list[str]:
 @pytest.fixture
 def short_home(git_env):  # noqa: F811
     """A $SESSIONMAIL_HOME under /tmp, so the DEFAULT socket fits macOS's cap."""
-    d = tempfile.mkdtemp(prefix="sm-sa-", dir="/tmp")
+    d = short_tmp("sm-sa-", tail=os.path.join("h", "seat-keys", ADDRESS, "agent.sock"))
     git_env["SESSIONMAIL_HOME"] = os.path.join(d, "h")
     yield Path(d)
     for sock in Path(d).rglob("*.sock"):
@@ -161,6 +162,7 @@ def test_the_agent_killed_the_wrapper_exits_1_and_the_send_is_refused(sender, en
     assert fake_sendmail.wire is None
 
 
+@pytest.mark.needs_host
 def test_term_stops_the_agent_and_removes_its_socket(seat_agent):
     """Started as `message seat agent`, the pid launchd would hold is bash's own (an
     exec, never a child), so the TERM reaches the wrapper's trap: rc 0, not -15."""

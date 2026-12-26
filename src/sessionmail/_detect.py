@@ -17,7 +17,9 @@ The contract, whole:
   - BLOCKS on an in-process kqueue watch of the new/ directory: it
     rings ~1 ms after the file lands; a file descriptor in this
     process, so R16 holds by construction - there is no child to orphan).
-  - A POLL LEG behind the watch: kqueue's own wait is bounded to POLL
+    Where there is no kqueue (Linux), it asks the directory's mtime every
+    LOOK seconds instead, and wakes when that changes. In this process too.
+  - A POLL LEG behind the watch: either wait is bounded to POLL
     seconds and every return, event or not, rescans. That IS the 1 s
     fallback the design allows, behind the watch, not instead of it.
   - SETTLE (a batch window, opt-in, default 0): once new/ is non-empty
@@ -37,9 +39,7 @@ BOX is a maildir path, or a box name under the boxes root (`_maildir.root`:
 $SESSIONMAIL_ROOT, else mail.json's `root`, else ~/.sessionkit/mail; then
 stores/, or agents/ on a tree born before the move).
 One-shot: print each Message-ID in new/ as `<id>` on its own line, exit
-0; exit 124 on --timeout; exit 2 when the box cannot be watched; exit 5
-on a platform with no kqueue (`can_watch()` is False): one line naming
-the platform, before anything is opened.
+0; exit 124 on --timeout; exit 2 when the box cannot be watched.
 --follow never exits: each wake reports each file ONCE for the life of
 the run (the loop remembers what it has reported, not the
 disk), then waits for the next; with --exec CMD the ids go to CMD as
@@ -101,25 +101,20 @@ DEFAULT_POLL = 1.0
 POLL_VAR = "SESSIONMAIL_DETECT_POLL"
 SETTLE_VAR = "SESSIONMAIL_DETECT_SETTLE"
 EX_ARRIVED, EX_COULD_NOT_WATCH, EX_TIMEOUT = 0, 2, 124
-#: No kqueue on this platform: the watch cannot be made at all. The same
-#: code `pager listen` exits with for the same refusal.
-EX_UNSUPPORTED = 5
+#: Where there is no kqueue: seconds between two asks of new/'s mtime. One
+#: `stat` an ask, so a turn of a call wakes its seat in about LOOK/2.
+LOOK = 0.1
 
 
-def can_watch() -> bool:
-    """Can this platform make the watch? The ONE capability check: true iff
-    `select` has `kqueue` (BSD and macOS). Everything that must not reach
-    the watch where it cannot be made asks this, and nothing else spells
-    the test out."""
+def has_kqueue() -> bool:
+    """Has this platform `select.kqueue` (BSD and macOS)? It decides HOW new/
+    is watched, never whether. Nothing else spells the test out."""
     return hasattr(select, "kqueue")
 
 
-class Unsupported(Exception):
-    """This platform has no kqueue, so new/ cannot be watched here."""
-
-    def __init__(self, platform: str | None = None) -> None:
-        self.platform = sys.platform if platform is None else platform
-        super().__init__(f"cannot watch on {self.platform}: select.kqueue is missing")
+def how() -> str:
+    """The watch, in the banner's words."""
+    return "kqueue on new/" if has_kqueue() else f"new/'s mtime every {LOOK:g}s"
 
 
 class NoSuchBox(Exception):
@@ -179,6 +174,59 @@ def _oldest_age(new: Path, names: list[str]) -> float | None:
     return max(ages) if ages else None
 
 
+class _Kqueue:
+    """new/ rings when it changes. Changes queue up between two waits, so
+    there is nothing to note before a look."""
+
+    def __init__(self, new: Path) -> None:
+        # O_EVTONLY (macOS): a watch-only descriptor that does not pin the
+        # volume. The kqueue holds this fd for the life of the wait and both
+        # close with the process - nothing is left behind.
+        self.fd = os.open(new, os.O_RDONLY | getattr(os, "O_EVTONLY", 0))
+        self.kq = select.kqueue()
+        self.kq.control([select.kevent(
+            self.fd,
+            filter=select.KQ_FILTER_VNODE,
+            flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+            fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND,
+        )], 0, 0)
+
+    def before_look(self) -> None:
+        pass
+
+    def wait(self, seconds: float) -> None:
+        self.kq.control(None, 1, seconds)
+
+    def close(self) -> None:
+        self.kq.close()
+        os.close(self.fd)
+
+
+class _Mtime:
+    """Where nothing rings: a file that lands in new/ or leaves it changes
+    the directory's mtime, so ask for that every LOOK seconds. The mtime is
+    noted BEFORE each look, so a file that lands between the look and the
+    wait is a change. Two changes inside one tick of the filesystem's clock
+    (a few ms) can share an mtime: the caller's rescan finds that one."""
+
+    def __init__(self, new: Path) -> None:
+        self.new = new
+        self.seen = 0
+
+    def before_look(self) -> None:
+        self.seen = os.stat(self.new).st_mtime_ns
+
+    def wait(self, seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            time.sleep(min(LOOK, left))
+            if os.stat(self.new).st_mtime_ns != self.seen:
+                return
+
+    def close(self) -> None:
+        pass
+
+
 def detect(box: Path | str, *, poll: float = DEFAULT_POLL,
            timeout: float | None = None, settle: float = 0.0,
            parent: int | None = None,
@@ -188,26 +236,13 @@ def detect(box: Path | str, *, poll: float = DEFAULT_POLL,
     SETTLE seconds, then return everything in it, oldest first. With
     OLDER_THAN, block instead until an entry is at least that many
     seconds old (the age watchdog); the wake lands at the crossing.
-    Raises Timeout, NoSuchBox, CallerGone, and Unsupported (before
-    anything is opened) where `can_watch()` is False."""
-    if not can_watch():
-        raise Unsupported()
+    Raises Timeout, NoSuchBox and CallerGone."""
     new = _new_dir(Path(box))
-
-    # O_EVTONLY (macOS): a watch-only descriptor that does not pin the
-    # volume. The kqueue holds this fd for the life of the wait and both
-    # close with the process - nothing is left behind.
-    fd = os.open(new, os.O_RDONLY | getattr(os, "O_EVTONLY", 0))
-    kq = select.kqueue()
+    watch = _Kqueue(new) if has_kqueue() else _Mtime(new)
     try:
-        kq.control([select.kevent(
-            fd,
-            filter=select.KQ_FILTER_VNODE,
-            flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
-            fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND,
-        )], 0, 0)
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
+            watch.before_look()
             # Look FIRST: a resident is returned without waiting at all.
             present = _listing(new, ignore)
             wait = poll
@@ -237,10 +272,9 @@ def detect(box: Path | str, *, poll: float = DEFAULT_POLL,
                 wait = min(wait, deadline - now)
             # An event OR the wait expiring: either way, look again. The
             # event only decides how soon.
-            kq.control(None, 1, max(0.0, wait))
+            watch.wait(max(0.0, wait))
     finally:
-        kq.close()
-        os.close(fd)
+        watch.close()
 
 
 def follow(box: Path | str, on_wake: Callable[[list[Arrival]], None], *,
@@ -347,9 +381,6 @@ def main(argv: list[str] | None = None) -> int:
         print("detect: --exec needs --follow", file=sys.stderr)
         return EX_COULD_NOT_WATCH
 
-    if not can_watch():
-        print(f"detect: {Unsupported()}", file=sys.stderr)
-        return EX_UNSUPPORTED
     box = _resolve_box(args.box)
     parent = os.getppid()
 

@@ -36,6 +36,7 @@ REPO = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {
     ".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".ruff_cache",
     ".mypy_cache", "dist", "build", "node_modules", ".egg-info",
+    ".census", ".scratch",  # a census's logs, a worker's scratch: never the source
 }
 
 

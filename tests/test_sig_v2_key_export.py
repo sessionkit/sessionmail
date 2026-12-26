@@ -82,6 +82,7 @@ def test_without_the_key_make_vectors_says_one_plain_line_and_writes_nothing(tmp
     assert _files(root) == before
 
 
+@pytest.mark.needs_host
 def test_with_the_key_make_vectors_remints_the_same_bytes(tmp_path):
     if not (ROOT / PRIVATE).exists():
         pytest.skip(_export.export_reason(PRIVATE))

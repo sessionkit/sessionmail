@@ -23,6 +23,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -63,9 +64,12 @@ ALL_26 = [f"{PREFIX}{server}__{tool}" for server, tools in TOOLS_26.items() for 
 #: handed them; each is placed here by hand. `memory_init` is SM-186's verb
 #: (merged up into this branch by SM-815 do-002). SM-837 routes it, alone of
 #: memory's tools, to the guard: a subagent may not mint a root.
-ADDED_SINCE = {"memory": ["memory_init"]}
+#: `pager_linger` is the linger group's tool: like `pager_rule` it takes no
+#: params, so it can only print (its writes, `pager linger close|out`, are
+#: Bash-only, and the Bash door denies them to a subagent).
+ADDED_SINCE = {"memory": ["memory_init"], "pager": ["pager_linger"]}
 SERVED = {g: sorted(TOOLS_26.get(g, []) + ADDED_SINCE.get(g, []))
-          for g in TOOLS_26.keys() | ADDED_SINCE.keys()}
+          for g in sorted(TOOLS_26.keys() | ADDED_SINCE.keys())}
 ALL_SERVED = [f"{PREFIX}{server}__{tool}" for server, tools in SERVED.items() for tool in tools]
 
 
@@ -169,6 +173,9 @@ ALLOW = [
     ("status-stopped", "pager_status", {"stopped": True}),
     ("subscription-list", "message_subscription_list", {}),
     ("pager-rule", "pager_rule", {}),
+    # the same for `pager_linger`: no params, so only the bare read runs
+    ("pager-linger", "pager_linger", {}),
+    ("pager-linger-extra-key", "pager_linger", {"args": ["close"]}),
     # SM-837: memory IS judged now; its read-only tools stay allowed
     ("memory-cat", "memory_cat", {"path": "x"}),
     ("memory-wake", "memory_wake", {}),
@@ -199,6 +206,24 @@ def test_main_thread_mcp_is_exit_0_and_silent(cell, tool, tool_input):
 def test_every_one_of_the_26_on_the_main_thread_is_exit_0_and_silent(name):
     proc = run(name, {}, subagent=False)
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", ""), name
+
+
+def test_the_served_cases_come_in_one_order_under_any_hash_seed():
+    """pytest-xdist collects in every worker and refuses a run whose workers
+    disagree: "Different tests were collected". SERVED's servers came from a
+    set of names, whose order follows each worker's hash seed, so the cases
+    above were collected in a different order from worker to worker. At
+    -n 8 the whole suite ended in 9 s with six workers refused."""
+    orders = set()
+    for seed in "01234567":
+        done = subprocess.run(
+            [sys.executable, "-c",
+             "import test_mail_guard_subagent_mcp as m; print(m.ALL_SERVED)"],
+            capture_output=True, text=True, cwd=Path(__file__).parent,
+            env={**os.environ, "PYTHONHASHSEED": seed}, check=False)
+        assert done.returncode == 0, done.stderr
+        orders.add(done.stdout)
+    assert len(orders) == 1, f"{len(orders)} orders of the served tools under 8 hash seeds"
 
 
 def test_the_main_thread_is_not_logged(tmp_path):
@@ -251,6 +276,27 @@ def test_the_mcp_door_judges_through_the_bash_doors_table(monkeypatch):
     monkeypatch.setattr(guard, "subagent_verb", lambda base, rest: "x" if rest == ["list"] else None)
     assert guard.decide_subagent_mcp(full("message_list"), {})
     assert guard.decide_subagent_mcp(full("message_read"), {}) is None
+
+
+#: The linger's writes typed into a subagent's shell: each denied, as
+#: `pager rule add` is. The reads stay allowed.
+LINGER_BASH_DENY = ["pager linger close", "pager linger out", "pager -- linger close",
+                    "pager linger -- out", "bash -c 'pager linger close'"]
+LINGER_BASH_ALLOW = ["pager linger", "pager linger --help", "pager linger close --help"]
+
+
+@pytest.mark.parametrize("command", LINGER_BASH_DENY)
+def test_a_subagent_may_not_step_back_for_its_seat_in_bash(command):
+    reason = guard.decide_subagent(command)
+    assert reason and "linger log" in reason and "`pager linger`" in reason, command
+    proc = subprocess.run(["/bin/sh", str(SHIM)], input=bash_payload(command, True),
+                          capture_output=True, text=True, timeout=20)
+    assert decision(proc) == "deny", command
+
+
+@pytest.mark.parametrize("command", LINGER_BASH_ALLOW)
+def test_a_subagent_may_read_the_linger_in_bash(command):
+    assert guard.decide_subagent(command) is None, command
 
 
 # ── the deny text and the log row ─────────────────────────────────────────

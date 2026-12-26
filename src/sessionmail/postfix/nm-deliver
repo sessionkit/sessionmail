@@ -28,6 +28,16 @@
 #      timeout. notmuch's post-insert hook (the post-new hook, linked twice)
 #      then tags the message.
 #
+# Own maps. A copy installed with KIT_MAP_DIR set serves an account whose
+# maps postfix does not list. Then 1 reads no virtual_mailbox_maps, and:
+# the recipient is expanded through that folder's valias (each address
+# once, at most 8 rounds); each final address of the recipient's domain is
+# looked up in that folder's vmailbox, and no other map; the message is
+# read once into a temp file and inserted into each box that does not hold
+# its Message-ID yet, so a retry files only what is missing. Addresses
+# outside the domain, or with no box, are skipped with a line. With the
+# line empty none of this runs.
+#
 # Exit map. pipe(8) bounces any status that is not a sysexits 4.x code, and
 # a bare `notmuch insert` exits 1 on a config or database fault, so this
 # wrapper turns every index-side failure into a DEFERRAL (75). The first line
@@ -39,6 +49,8 @@
 #   postconf/postmap/HOME/notmuch/baked config not usable       rc 75  defer
 #   insert failed, any non-zero rc    4.3.0 (rc N)              rc 75  defer
 #   insert ran past the timeout       4.4.1 index busy          rc 75  defer
+#   own maps: not a folder, past 8 rounds, a loop  4.3.5        rc 75  defer
+#   no slot free for 600 s, or the slot's lock failed           rc 75  defer
 #
 # A held Xapian write lock makes `notmuch insert` WAIT (0.40, measured),
 # so the timeout bounds that wait. It must exceed the host's worst
@@ -62,6 +74,25 @@
 # under HOME (~/.notmuch-config). It is a plain assignment, never read from
 # the environment.
 
+# At most NM_DELIVER_SLOTS deliveries (4) work at once; the others sleep in
+# one small program each. postfix starts up to 100, and past a few they only
+# fight for the one index lock, until the timeout below throws their work
+# away and they all come again (measured 26 Dec 2026: 195 mails queued,
+# load 235). The slots are lock files beside this script. No lockf (Linux),
+# or a folder we may not write: no gate, as before. Not `exec`: lockf ends
+# 73 when it cannot open the slot's file and 70 when this script is killed,
+# and pipe(8) would bounce either.
+slots=${NM_DELIVER_SLOT_DIR:-${0%/*}}
+if [ -z "${NM_DELIVER_SLOT:-}" ] && [ -x /usr/bin/lockf ] && [ -w "$slots" ]; then
+  NM_DELIVER_SLOT=$(( $$ % ${NM_DELIVER_SLOTS:-4} ))
+  export NM_DELIVER_SLOT
+  /usr/bin/lockf -k -s -t "${NM_DELIVER_SLOT_WAIT:-600}" "$slots/.slot.$NM_DELIVER_SLOT" "$0" "$@"
+  rc=$?
+  case $rc in 0|67|75) exit "$rc" ;; esac
+  printf '%s\n' "4.3.0 nm-deliver: slot $NM_DELIVER_SLOT ended with $rc; deferred"
+  exit 75
+fi
+
 # The first of each list that is executable, or the test override.
 pick() {
   for p in "$@"; do
@@ -79,6 +110,9 @@ TIMEOUT=${NM_DELIVER_TIMEOUT:-120}
 # writes the installed copy with this ONE line set to a single-quoted
 # absolute path; nothing else in the file differs.
 KIT_NOTMUCH_CONFIG=
+# The account's own map folder (valias, vmailbox): EMPTY in the package
+# copy. An installed copy sets it to a single-quoted absolute folder.
+KIT_MAP_DIR=
 
 # Every refusal drains the message first, so postfix never sees a broken
 # pipe, then prints ONE status line and exits with the sysexits code.
@@ -104,82 +138,130 @@ domain=${rcpt##*@}
 
 delims=$("$POSTCONF" -xh recipient_delimiter 2>/dev/null) \
   || defer "4.3.0 nm-deliver: postconf -xh recipient_delimiter failed"
-maps=$("$POSTCONF" -xh virtual_mailbox_maps 2>/dev/null) \
-  || defer "4.3.0 nm-deliver: postconf -xh virtual_mailbox_maps failed"
-maps=$(printf '%s' "$maps" | tr ',' ' ')
-[ -n "$(printf '%s' "$maps" | tr -d ' \t\n')" ] \
-  || defer "4.3.5 nm-deliver: virtual_mailbox_maps is empty"
-
 # user+ext -> user: cut at the first of ANY delimiter character (postfix
 # allows a set, e.g. "+-").
-base=$local_part
-d=$delims
-while [ -n "$d" ]; do
-  c=${d%"${d#?}"}
-  d=${d#?}
-  base=${base%%"$c"*}
-done
+cut_ext() {  # cut_ext LOCAL_PART; sets $base
+  base=$1
+  d=$delims
+  while [ -n "$d" ]; do
+    c=${d%"${d#?}"}
+    d=${d#?}
+    base=${base%%"$c"*}
+  done
+}
 
-errf=$(mktemp "${TMPDIR:-/tmp}/nm-deliver.XXXXXX" 2>/dev/null) \
-  || defer "4.3.0 nm-deliver: mktemp failed"
-trap 'rm -f "$errf"' EXIT
-
+# The first KEY with a row in MAPS, in $value ("" on a miss).
 # postmap -q exits 0 on a hit and 1 on a miss, but its fatal errors exit 1
 # too; a fatal line on stderr tells them apart. Warnings are ignored.
-value=
-prev=
-for key in "$rcpt" "$base@$domain" "@$domain"; do
-  [ "$key" = "$prev" ] && continue
-  prev=$key
-  # shellcheck disable=SC2086 # $maps is a word list on purpose
-  value=$("$POSTMAP" -q "$key" $maps 2>"$errf")
-  rc=$?
-  if [ "$rc" -eq 0 ] && [ -n "$value" ]; then
-    break
-  fi
+lookup() {  # lookup "MAPS" KEY...
+  tables=$1
+  shift
   value=
-  if [ "$rc" -gt 1 ] || grep -q 'fatal' "$errf" 2>/dev/null; then
-    defer "4.3.0 nm-deliver: postmap -q failed for <$key>: $(tr '\n' ' ' <"$errf" | cut -c1-200)"
-  fi
-done
-[ -n "$value" ] || refuse 67 "5.1.1 <$rcpt>: no mailbox mapping"
+  prev=
+  for key in "$@"; do
+    [ "$key" = "$prev" ] && continue
+    prev=$key
+    # shellcheck disable=SC2086 # $tables is a word list on purpose
+    value=$("$POSTMAP" -q "$key" $tables 2>"$errf")
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ -n "$value" ]; then
+      break
+    fi
+    value=
+    if [ "$rc" -gt 1 ] || grep -q 'fatal' "$errf" 2>/dev/null; then
+      defer "4.3.0 nm-deliver: postmap -q failed for <$key>: $(tr '\n' ' ' <"$errf" | cut -c1-200)"
+    fi
+  done
+}
 
 # The map value is a maildir relative to the mail root: under stores/ (or
 # agents/, the folder a tree born before the move keeps; the generator writes
 # whichever the tree has), with the trailing / that makes it a maildir for
 # virtual(8). Anything else is an operator fault: defer, so no mail is lost
 # while the map is fixed.
-value=$(printf '%s' "$value" | head -n 1)
-bad="4.3.5 nm-deliver: <$rcpt> maps to '$value', not a safe maildir path"
-case $value in
-  /*|*//*|*/./*|*/../*|./*|../*) defer "$bad" ;;
-  stores/?*/|agents/?*/) ;;
-  *) defer "$bad" ;;
-esac
-case $value in *[!A-Za-z0-9._@+=/-]*) defer "$bad" ;; esac
-folder=${value%/}
+box_folder() {  # box_folder ADDRESS; sets $folder from $value
+  value=$(printf '%s' "$value" | head -n 1)
+  bad="4.3.5 nm-deliver: <$1> maps to '$value', not a safe maildir path"
+  case $value in
+    /*|*//*|*/./*|*/../*|./*|../*) defer "$bad" ;;
+    stores/?*/|agents/?*/) ;;
+    *) defer "$bad" ;;
+  esac
+  case $value in *[!A-Za-z0-9._@+=/-]*) defer "$bad" ;; esac
+  folder=${value%/}
+}
 
-# shellcheck disable=SC2016 # perl, not sh
-HOME=$("$PERL" -e 'my $h = (getpwuid($<))[7]; print $h if defined $h' 2>/dev/null)
-[ -n "$HOME" ] && [ -d "$HOME" ] || defer "4.3.0 nm-deliver: no home directory for uid $(id -u)"
-export HOME
-cd "$HOME" || defer "4.3.0 nm-deliver: cannot cd to $HOME"
-if [ -n "$KIT_NOTMUCH_CONFIG" ]; then
-  [ -f "$KIT_NOTMUCH_CONFIG" ] \
-    || defer "4.3.0 nm-deliver: notmuch config $KIT_NOTMUCH_CONFIG (set at install) is not a file"
-  NOTMUCH_CONFIG=$KIT_NOTMUCH_CONFIG
-  export NOTMUCH_CONFIG
-fi
-case $TIMEOUT in ''|*[!0-9]*|0) TIMEOUT=120 ;; esac
-rm -f "$errf"
-trap - EXIT
+# Own maps. own_expand and own_folder run in $(...): a defer inside them
+# prints its status line there, and the caller passes it on.
+own_maps_check() {
+  bad="4.3.5 nm-deliver: map folder '$KIT_MAP_DIR' (set at install) is not a folder"
+  case $KIT_MAP_DIR in *[!A-Za-z0-9._@+=/-]*) defer "$bad" ;; esac
+  case $KIT_MAP_DIR in /*) ;; *) defer "$bad" ;; esac
+  [ -d "$KIT_MAP_DIR" ] || defer "$bad"
+}
+
+# The final addresses of ADDRESS through the folder's valias, one a line: an
+# address with no row, or whose row holds itself. Each is expanded once.
+own_expand() {  # own_expand ADDRESS
+  set -f  # a `*` in a row is not a file name
+  table="hash:$KIT_MAP_DIR/valias"
+  todo=$1
+  seen=" $1 "
+  final=
+  rounds=0
+  while [ -n "$todo" ]; do
+    queue=
+    changed=0
+    for addr in $todo; do
+      cut_ext "${addr%@*}"
+      lookup "$table" "$addr" "$base@${addr##*@}"
+      if [ -z "$value" ]; then
+        final="$final $addr"
+        continue
+      fi
+      for member in $(printf '%s' "$value" | tr ',\n' '  ' | tr '[:upper:]' '[:lower:]'); do
+        if [ "$member" = "$addr" ]; then
+          final="$final $addr"
+          continue
+        fi
+        changed=1
+        case $seen in *" $member "*) continue ;; esac
+        seen="$seen$member "
+        queue="$queue $member"
+      done
+    done
+    rounds=$((rounds + changed))
+    [ "$rounds" -le 8 ] || defer "4.3.5 nm-deliver: <$1> expands past 8 rounds in $table"
+    todo=$queue
+  done
+  [ -n "$final" ] || defer "4.3.5 nm-deliver: <$1> expands to no final address in $table (a loop)"
+  # shellcheck disable=SC2086 # a word list on purpose
+  printf '%s\n' $final
+}
+
+own_folder() {  # own_folder ADDRESS: its box's folder, or nothing
+  cut_ext "${1%@*}"
+  lookup "hash:$KIT_MAP_DIR/vmailbox" "$1" "$base@${1##*@}" "@${1##*@}"
+  [ -n "$value" ] || return 0
+  box_folder "$1"
+  printf '%s\n' "$folder"
+}
+
+# True when FOLDER already holds the mail. `notmuch insert` writes a second
+# file for a Message-ID it has, so a retry must not insert again.
+own_has() {  # own_has FOLDER MSGID
+  [ -n "$2" ] || return 1
+  id=$(printf '%s' "$2" | sed 's/"/""/g')
+  n=$("$NOTMUCH" count "id:\"$id\" and folder:\"$1\"" 2>/dev/null) || return 1
+  [ "${n:-0}" -ge 1 ] 2>/dev/null
+}
 
 # Run insert under the timeout. Perl, because the post-new hook already
 # depends on it and sh has no alarm. stdin (the message) passes straight to
 # notmuch; its output goes to an anonymous file read after it exits, so the
 # status line is always FIRST, and no grandchild holding a pipe can stall us.
 # shellcheck disable=SC2016 # single quotes: this is perl, not sh
-exec "$PERL" -e '
+TIMED_INSERT='
 use strict; use warnings; use POSIX ();
 my ($timeout, @cmd) = @ARGV;
 open(my $out, "+>", undef) or do { print "4.3.0 nm-deliver: no temp file: $!\n"; exit 75 };
@@ -210,4 +292,92 @@ if ($st == 0) { print "$text\n" if length $text; exit 0 }
 my $how = ($st & 127) ? "signal " . ($st & 127) : "rc " . ($st >> 8);
 print "4.3.0 nm-deliver: notmuch insert failed ($how)" . (length $text ? ": $text" : "") . "\n";
 exit 75;
-' "$TIMEOUT" "$NOTMUCH" insert --keep --create-folder "--folder=$folder"
+'
+
+if [ -z "$KIT_MAP_DIR" ]; then
+  maps=$("$POSTCONF" -xh virtual_mailbox_maps 2>/dev/null) \
+    || defer "4.3.0 nm-deliver: postconf -xh virtual_mailbox_maps failed"
+  maps=$(printf '%s' "$maps" | tr ',' ' ')
+  [ -n "$(printf '%s' "$maps" | tr -d ' \t\n')" ] \
+    || defer "4.3.5 nm-deliver: virtual_mailbox_maps is empty"
+else
+  own_maps_check
+fi
+
+errf=$(mktemp "${TMPDIR:-/tmp}/nm-deliver.XXXXXX" 2>/dev/null) \
+  || defer "4.3.0 nm-deliver: mktemp failed"
+msg=
+trap 'rm -f "$errf" ${msg:+"$msg"}' EXIT
+
+if [ -z "$KIT_MAP_DIR" ]; then
+  cut_ext "$local_part"
+  lookup "$maps" "$rcpt" "$base@$domain" "@$domain"
+  [ -n "$value" ] || refuse 67 "5.1.1 <$rcpt>: no mailbox mapping"
+  box_folder "$rcpt"
+else
+  trap 'exit 75' HUP INT TERM
+  msg=$(mktemp "${TMPDIR:-/tmp}/nm-deliver.XXXXXX" 2>/dev/null) \
+    || defer "4.3.0 nm-deliver: mktemp failed"
+  cat >"$msg" || defer "4.3.0 nm-deliver: cannot write $msg"
+  finals=$(own_expand "$rcpt") || defer "$finals"
+  # The skip lines print last: the first line out is the status line.
+  folders=' '
+  skipped=
+  set -f
+  for addr in $finals; do
+    if [ "${addr##*@}" != "$domain" ]; then
+      skipped="${skipped}nm-deliver: skipped <$addr>: outside $domain: never forwarded
+"
+      continue
+    fi
+    folder=$(own_folder "$addr") || defer "$folder"
+    if [ -z "$folder" ]; then
+      skipped="${skipped}nm-deliver: skipped <$addr>: no box
+"
+      continue
+    fi
+    case $folders in *" $folder "*) ;; *) folders="$folders$folder " ;; esac
+  done
+  if [ "$folders" = ' ' ]; then
+    printf '5.1.1 <%s>: no mailbox mapping\n%s' "$rcpt" "$skipped"
+    exit 67
+  fi
+fi
+
+# shellcheck disable=SC2016 # perl, not sh
+HOME=$("$PERL" -e 'my $h = (getpwuid($<))[7]; print $h if defined $h' 2>/dev/null)
+[ -n "$HOME" ] && [ -d "$HOME" ] || defer "4.3.0 nm-deliver: no home directory for uid $(id -u)"
+export HOME
+cd "$HOME" || defer "4.3.0 nm-deliver: cannot cd to $HOME"
+if [ -n "$KIT_NOTMUCH_CONFIG" ]; then
+  [ -f "$KIT_NOTMUCH_CONFIG" ] \
+    || defer "4.3.0 nm-deliver: notmuch config $KIT_NOTMUCH_CONFIG (set at install) is not a file"
+  NOTMUCH_CONFIG=$KIT_NOTMUCH_CONFIG
+  export NOTMUCH_CONFIG
+fi
+case $TIMEOUT in ''|*[!0-9]*|0) TIMEOUT=120 ;; esac
+
+if [ -z "$KIT_MAP_DIR" ]; then
+  rm -f "$errf"
+  trap - EXIT
+  exec "$PERL" -e "$TIMED_INSERT" "$TIMEOUT" "$NOTMUCH" insert --keep --create-folder "--folder=$folder"
+fi
+
+# The Message-ID from the header block, unfolded; empty when there is none.
+# shellcheck disable=SC2016 # perl, not sh
+msgid=$("$PERL" -e 'my $h = ""; while (<STDIN>) { s/\r//g; last if $_ eq "\n"; $h .= $_ } $h =~ s/\n[ \t]+/ /g;
+if ($h =~ /^Message-ID:[ \t]*(.*?)[ \t]*$/mi) { my $v = $1; print $v =~ /<([^>]*)>/ ? $1 : $v }' <"$msg")
+said=
+# shellcheck disable=SC2086 # safe-path folders, one word each
+for folder in $folders; do
+  own_has "$folder" "$msgid" && continue
+  if ! out=$("$PERL" -e "$TIMED_INSERT" "$TIMEOUT" "$NOTMUCH" insert --keep --create-folder \
+        "--folder=$folder" <"$msg"); then
+    printf '%s (box %s)\n%s' "$out" "$folder" "$skipped"
+    exit 75
+  fi
+  [ -z "$out" ] || said="$said$out
+"
+done
+printf '%s%s' "$said" "$skipped"
+exit 0

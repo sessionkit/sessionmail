@@ -347,7 +347,7 @@ VERIFY = (shlex.split(os.environ.get("SESSION_MAIL_VERIFY") or "")
 #
 # RE-PINNING. Every change to the reference, a comment included, misses the
 # pin. To re-pin: re-read the reference against the port (the python heredoc,
-# the twelve lifted names compared by AST source segment, the bash wrapper that
+# the fourteen lifted names compared by AST source segment, the bash wrapper that
 # chooses the interpreter), run the differential in
 # tests/mhs/test_inproc_verify.py with its vectors (every refusal the
 # reference makes, v1 and v2), and only then write the new sha256 below. A
@@ -377,7 +377,7 @@ VERIFY = (shlex.split(os.environ.get("SESSION_MAIL_VERIFY") or "")
 # (`python3 -` put the cwd first on sys.path). The reference ignores both now.
 # In each case the port's GOOD is the right answer for the mail, and the
 # reference's BAD is the environment's fault.
-VERIFY_PORT_PIN = "c58ec4dbf59b10db0c3833175c0de2399b3b34de9a81944be87f7b400dd6fe96"
+VERIFY_PORT_PIN = "5ea45818b3936de608027cf897d97e81566b45df03329c1d2b11cfcba9c339ce"
 _PORT = []    # [namespace] once loaded, [None] when the port is off
 _PORT_LOCK = threading.Lock()   # prefetch() verifies from 8 threads
 
@@ -425,7 +425,7 @@ def _port_load():
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     want = {"BEGIN", "END", "HDRS", "SIGH", "MAIL_NS_DEFAULT",
             "local_part", "canonical", "parse_sshsig", "keytype",
-            "sig_tags", "mail_text", "v1_refusal"}
+            "sig_tags", "mail_text", "v1_refusal", "header_text", "birth_kind"}
     body = []
     for node in ast.parse(src).body:
         names = ([t.id for t in node.targets if isinstance(t, ast.Name)]
@@ -585,6 +585,13 @@ def _sig_inproc_with(P, fn):
     # The reference's own v1_refusal (lifted above), after a good
     # crypto, as there: a refused shape is its rc 1, the subprocess's to say.
     if P["v1_refusal"](P["_S"], raw_b) is not None:
+        return None
+    # Identity packet 5: after a good signature the reference checks a
+    # birth's Pubkey and Session-Id against its signer (birth_check), and
+    # refuses one that does not commit. The port has no birth code: a mail
+    # the reference's own birth_kind (lifted) reads as a birth is the
+    # subprocess's to decide.
+    if P["birth_kind"](msg) == "birth":
         return None
     return True
 

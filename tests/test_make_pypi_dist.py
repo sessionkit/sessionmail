@@ -44,7 +44,11 @@ def real_kit_script() -> Path | None:
     """The kit's own pypi_readme.py: $KIT_DIR's, else the sibling ../sessionkit's."""
     base = os.environ.get("KIT_DIR") or str(ROOT.parent / "sessionkit")
     path = Path(base) / "scripts" / "pypi_readme.py"
-    return path if path.is_file() else None
+    try:  # opened, not only stat'ed: a fence lets the stat through and refuses the open
+        with path.open("rb"):
+            return path
+    except OSError:
+        return None
 
 
 REAL_KIT = real_kit_script()

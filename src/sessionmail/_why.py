@@ -17,6 +17,11 @@ NOTE_LAYER = "pager note"
 #: The layer a verdict names for a mail that could not be judged (unreadable,
 #: or the rules raised): it WAKES, since unknown fails toward waking.
 UNJUDGED = "unjudged"
+#: The layer a verdict names for a mail the reading session sent itself and
+#: got back through another address (a store it files to, its own `+memory`):
+#: the rules never see it, it never pages, and the ride-along files it with
+#: no line and no mark.
+OWN_LAYER = "own send"
 
 #: The layers whose line numbers are a reader's (see `why_text`).
 WRITTEN_LAYERS = ("locked", "session", "seat", "env")
@@ -45,6 +50,9 @@ def why_text(record: dict) -> str:
                 "saw it, and it never pages")
     elif layer == UNJUDGED:
         text = f"{action} - it could not be judged, so it woke: an unknown wakes"
+    elif layer == OWN_LAYER:
+        text = (f"{action} - this session sent it: the rules never saw it, it never "
+                "pages, and the ride-along files it with no line and no mark")
     elif rule is None:
         text = f"{action} - no rule matched ({layer})"
     elif layer == rules.BUILT_IN:
@@ -55,4 +63,7 @@ def why_text(record: dict) -> str:
         text = f"wake, promoted from {text} - that listener had no ride-along to carry it"
     if record.get("at_once"):
         text += " - an honoured urgent, at once"
-    return f"{text}; judged by {record.get('by') or '?'} at {record.get('stamp') or '?'}"
+    text = f"{text}; judged by {record.get('by') or '?'} at {record.get('stamp') or '?'}"
+    if record.get("linger"):
+        text += f"; linger: {record.get('linger_why') or record.get('linger')}"
+    return text

@@ -174,6 +174,13 @@ def test_a_cte_defect_still_wins(rig, py):
 
 # ── (5) only the five: a duplicate of any other header is not refused ──────
 
+def _hosted(params):
+    """V._pythons() with the system-python3 param marked needs_host."""
+    return [pytest.param(p.values[0], id=p.id, marks=pytest.mark.needs_host)
+            if p.id == "usr-bin-python3" else p for p in params]
+
+
+@pytest.mark.parametrize("py", _hosted(V._pythons()))
 def test_other_headers_twice_stay_good_and_unchanged(rig, py):
     """v1 signs none of these, so a second one adds nothing a single keyless one could not.
     Delivery's own headers (Received, Delivered-To, Return-Path) are among them. Two Cc is

@@ -4,6 +4,7 @@
 #   pager-hook stop     the Stop hook (hooks/hooks.json)
 #   pager-hook batch    the PostToolBatch hook
 #   pager-hook start    the SessionStart hook (births this session's box)
+#   pager-hook error    the PostToolUseFailure hook (the say that ends the turn)
 #
 # Everything that decides anything - which seat, which session, whether a
 # listener is live, what to say - is the pager's own (`pager hook`), so the
@@ -25,12 +26,17 @@
 # that no session id appears in this file, because the seat rule has one
 # copy and it is not in shell. PPID is only "about once", which is all a
 # nudge needs.
-if ! command -v pager >/dev/null 2>&1; then
+#
+# Debian and Ubuntu have a /usr/bin/pager of their own, `less`: that is no
+# `pager` on PATH either. Run in its place, it wrote "hook: No such file"
+# into the session at every batch.
+case "$(command -v pager)" in
+""|/usr/bin/pager|/bin/pager)
     stamp="${TMPDIR:-/tmp}/sessionmail-not-installed.$(id -u).$PPID"
     if [ ! -f "$stamp" ]; then
         : > "$stamp" 2>/dev/null
         echo "[sessionmail] the plugin is installed but its commands are not: run \`uv tool install sessionmail\` (the skills, hooks and MCP servers all call message/pager/memory)."
     fi
-    exit 0
-fi
+    exit 0 ;;
+esac
 exec pager hook "$@"

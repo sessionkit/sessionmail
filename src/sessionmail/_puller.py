@@ -554,9 +554,15 @@ def local_dir(cfg: Config, box: str) -> Path | None:
     """The local maildir BOX@<local domain> lands in, from postfix's own map
     (`postmap -q`); None when the map has no row, or postmap cannot run.
     Never raises: it runs where no handler would catch it."""
+    from ._postfix_tool import postfix_tool
+    tool = postfix_tool("postmap")
+    if tool is None:
+        log_once("postmap", "postmap    : could not ask the map (postmap not found); "
+                 "boxes read as having no local maildir")
+        return None
     for name in (box, base_box(box)):
         try:
-            r = subprocess.run(["postmap", "-q", f"{name}@{cfg.local_domain}", cfg.vmailbox],
+            r = subprocess.run([tool, "-q", f"{name}@{cfg.local_domain}", cfg.vmailbox],
                                capture_output=True, text=True, timeout=POSTMAP_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired) as exc:
             log_once("postmap", f"postmap    : could not ask the map ({exc}); "

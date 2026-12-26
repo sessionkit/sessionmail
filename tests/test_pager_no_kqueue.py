@@ -1,24 +1,14 @@
-"""The pager on a platform with no `select.kqueue`.
+"""The pager on a platform with no `select.kqueue`, such as Linux.
 
-The watch under `pager listen` is a kqueue on `new/`, which only BSD and
-macOS have. Elsewhere the pager must refuse ONCE, plainly - one line naming
-the platform and what is missing, a documented exit code, no traceback -
-and the hooks must not tell the agent to run a command that cannot work:
+There the watch under `pager listen` is new/'s mtime, asked every
+`_detect.LOOK` seconds, and everything else is what it is anywhere: it
+pages, it exits as it does on a Mac, and the hooks ask for the same re-arm.
+tests/test_detect.py runs the detector's whole contract over both watches;
+here is what only the mtime watch can get wrong, then the pager over it.
 
-- `pager listen` (bare) says the line on stderr and exits 5, with no stamp
-  left behind; `--monitor` says it once on stdout, the channel the seat
-  hears; `python -m sessionmail._detect` refuses the same way.
-- The Stop hook says nothing at all there, on a plain seat and on a
-  required one.
-- The PostToolBatch hook says the platform line in place of "not
-  listening" (or DEAF), once, then only on change.
-- `pager status` reads the platform line in place of the two ways out.
-
-Hermetic, as tests/test_pager_listen.py and tests/test_pager_required.py
-are: a maildir root under tmp_path, a seat under SESSIONMAIL_HOME, `ps` and
-claude's age injected. The platform is simulated by hiding `select.kqueue`
-for the test, so this runs on any host; the control cases (kqueue present)
-run only where the host has it.
+Hermetic, as tests/test_pager_listen.py is: a maildir root under tmp_path, a
+seat under SESSIONMAIL_HOME, `ps` and claude's age injected. The platform is
+simulated by hiding `select.kqueue`, so this runs on any host.
 """
 
 from __future__ import annotations
@@ -26,25 +16,23 @@ from __future__ import annotations
 import json
 import os
 import select
-import sys
+import shutil
+import threading
+import time
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
-from sessionmail import _detect, _seat, _settings, pager
+from sessionmail import _detect, _seat, _settings, pager, rules
 from sessionmail.pager import cli
 
 SESSION = "11111111-2222-3333-4444-555555555555"
 CLAUDE = 7_000_001           # a claude that exists only in the injected `ps` table
 HOOKS_ON = '{"version": 1, "hooks": true}\n'
-HOOKS_OFF = '{"version": 1, "hooks": false}\n'
-
-has_kqueue = pytest.mark.skipif(not hasattr(select, "kqueue"),
-                                reason="the control case needs a host with kqueue")
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def no_kqueue(monkeypatch):
     """This host, as one without `select.kqueue`."""
     monkeypatch.delattr(select, "kqueue", raising=False)
@@ -92,15 +80,6 @@ def rig(tmp_path, monkeypatch):
                 (b / d).mkdir(parents=True, exist_ok=True)
             return b
 
-        def stamp(self, name: str) -> Path:
-            return _seat.stamp_dir(self.seat, SESSION) / name
-
-        def hooks(self, text: str) -> None:
-            write(Path(os.environ["HOME"]) / _settings.RELATIVE, text)
-
-        def required(self) -> None:
-            monkeypatch.setenv(_seat.REQUIRED_VAR, "1")
-
     return Rig()
 
 
@@ -111,42 +90,31 @@ def maildir(root: Path) -> Path:
     return box
 
 
-def stop():
-    return CliRunner().invoke(cli, ["hook", "stop"], input="{}")
+def deliver(box: Path, name: str) -> None:
+    """The MDA's move: write under tmp/, rename into new/."""
+    (box / "tmp" / name).write_text(
+        f"From: beta@example.com\nTo: {SESSION}@example.com\nSubject: probe\n"
+        f"Message-ID: <{name}@example>\n\nbody\n")
+    os.rename(box / "tmp" / name, box / "new" / name)
 
 
-def batch():
-    return CliRunner().invoke(cli, ["hook", "batch"], input="{}")
+def later(seconds: float, fn, *args) -> threading.Thread:
+    t = threading.Thread(target=lambda: (time.sleep(seconds), fn(*args)))
+    t.start()
+    return t
 
 
-def said(result) -> list[str]:
-    """What a batch hook hands the model."""
-    if not result.stdout.strip():
-        return []
-    return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"].splitlines()
+# -- the one capability check -------------------------------------------------
 
-
-def no_traceback(result) -> None:
-    assert result.exception is None or isinstance(result.exception, SystemExit), \
-        repr(result.exception)
-    assert "Traceback" not in result.output
-
-
-# -- the one capability check ------------------------------------------------
-
-def test_can_watch_is_false_without_kqueue(no_kqueue):
-    assert _detect.can_watch() is False
-    assert pager.can_listen() is False
-
-
-@has_kqueue
-def test_can_watch_is_true_with_kqueue():
-    assert _detect.can_watch() is True
-    assert pager.can_listen() is True
+def test_the_banners_words_name_the_watch(monkeypatch):
+    assert _detect.has_kqueue() is False
+    assert _detect.how() == "new/'s mtime every 0.1s"
+    monkeypatch.setattr(select, "kqueue", object, raising=False)
+    assert _detect.how() == "kqueue on new/"
 
 
 def test_nothing_else_spells_the_check_out():
-    """`_detect.can_watch` is the one home of the test; nobody else asks
+    """`_detect.has_kqueue` is the one home of the test; nobody else asks
     `select` for kqueue by name."""
     src = Path(pager.__file__).resolve().parent
     for path in src.rglob("*.py"):
@@ -157,269 +125,121 @@ def test_nothing_else_spells_the_check_out():
         assert "select.kqueue(" not in text, path
 
 
-def test_the_line_names_the_platform_and_what_is_missing():
-    line = pager.cannot_listen_line("plan9")
-    assert line.startswith("pager cannot listen on plan9:")
-    assert "select.kqueue" in line
-    assert "\n" not in line
-    # It names no arm instruction: arming cannot work here.
-    assert "re-arm" not in line and pager.ARM_HOW not in line
-    assert "run_in_background" not in line
-    assert pager.cannot_listen_line() == pager.cannot_listen_line(sys.platform)
+# -- the mtime watch ------------------------------------------------------------
+#
+# A wait of LONG that ends inside SOON was ended by the change. Both are far
+# past what a loaded host costs: how late a real page is, is measured, not
+# gated here.
+
+LONG, SOON = 60.0, 20.0
 
 
-# -- the detector ------------------------------------------------------------
-
-def test_detect_refuses_plainly_where_there_is_no_kqueue(tmp_path, no_kqueue):
+def test_a_file_landing_between_the_look_and_the_wait_ends_the_wait(tmp_path):
+    """The mtime is noted before the look, never as the wait begins: noted
+    there, this file would sit until the poll."""
     box = maildir(tmp_path)
-    with pytest.raises(Exception) as info:
-        _detect.detect(box, poll=0.05, timeout=0.2)
-    assert type(info.value).__name__ == "Unsupported", repr(info.value)
-    assert sys.platform in str(info.value) and "select.kqueue" in str(info.value)
+    watch = _detect._Mtime(box / "new")
+    os.utime(box / "new", (1, 1))         # so the landing cannot share a tick
+    watch.before_look()
+    deliver(box, "between")
+    t0 = time.monotonic()
+    watch.wait(LONG)
+    assert time.monotonic() - t0 < SOON
 
 
-def test_detect_refuses_before_it_looks_at_the_box(tmp_path, no_kqueue):
-    """The platform is asked first: even a path that is no maildir gets the
-    platform's refusal, not NoSuchBox."""
-    with pytest.raises(_detect.Unsupported):
-        _detect.detect(tmp_path / "no-such-box", poll=0.05, timeout=0.2)
-
-
-def test_follow_refuses_too(tmp_path, no_kqueue):
+def test_a_file_that_leaves_ends_the_wait_too(tmp_path):
     box = maildir(tmp_path)
-    with pytest.raises(_detect.Unsupported):
-        _detect.follow(box, lambda arrivals: None, poll=0.05)
+    deliver(box, "claimed")
+    os.utime(box / "new", (1, 1))
+    watch = _detect._Mtime(box / "new")
+    watch.before_look()
+    os.rename(box / "new" / "claimed", box / "cur" / "claimed")
+    t0 = time.monotonic()
+    watch.wait(LONG)
+    assert time.monotonic() - t0 < SOON
 
 
-def test_detect_module_main_exits_5_with_one_line(tmp_path, no_kqueue, capsys):
+def test_with_no_change_it_waits_the_whole_time_and_asks_ten_times_a_second(tmp_path, monkeypatch):
+    """Bounded, and cheap: one `stat` a LOOK, never a spin."""
     box = maildir(tmp_path)
-    assert _detect.main([str(box), "--timeout", "0.2"]) == _detect.EX_UNSUPPORTED == 5
-    out, err = capsys.readouterr()
-    assert out == ""
-    lines = err.splitlines()
-    assert len(lines) == 1, err
-    assert lines[0].startswith("detect: cannot watch on ") and "select.kqueue" in lines[0]
+    watch = _detect._Mtime(box / "new")
+    watch.before_look()
+    asked: list[object] = []
+    real = os.stat
+
+    def counted(path, *a, **kw):
+        asked.append(path)
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(_detect.os, "stat", counted)
+    t0 = time.monotonic()
+    watch.wait(0.55)
+    took = time.monotonic() - t0
+    monkeypatch.undo()
+    assert took >= 0.54, took
+    assert 1 <= len(asked) <= 7, asked
 
 
-# -- pager listen ------------------------------------------------------------
+def test_two_changes_in_one_tick_of_the_clock_wait_for_the_poll(tmp_path):
+    """The one landing the mtime cannot show: the caller's rescan has it."""
+    box = maildir(tmp_path)
 
-def test_listen_refuses_once_where_there_is_no_kqueue(rig, no_kqueue):
+    def same_tick() -> None:
+        before = os.stat(box / "new")
+        deliver(box, "unseen")
+        os.utime(box / "new", ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    t = later(0.15, same_tick)
+    t0 = time.monotonic()
+    got = _detect.detect(box, poll=0.5, timeout=LONG)
+    took = time.monotonic() - t0
+    t.join()
+    assert [a.name for a in got] == ["unseen"]
+    assert took < SOON, took
+
+
+def test_a_box_that_goes_mid_wait_raises_and_never_hangs(tmp_path):
+    box = maildir(tmp_path)
+    t = later(0.2, shutil.rmtree, box)
+    with pytest.raises(FileNotFoundError):
+        _detect.detect(box, poll=LONG, timeout=LONG)
+    t.join()
+
+
+# -- the pager over it ------------------------------------------------------------
+
+def test_listen_pages_a_mail_that_lands_while_it_waits(rig, monkeypatch):
+    """Idle, and the next poll is LONG away: the page is the watch's."""
+    monkeypatch.setenv(pager.POLL_VAR, str(LONG))
+    monkeypatch.setenv(rules.PAGE_RULES_VAR, "wake *")   # the watch, not the judging
+    monkeypatch.setattr(_seat, "idle_seconds", lambda session, now=None: 60.0)
+    box = rig.box()
+    t = later(0.5, deliver, box, "1.M1P1.test")
+    t0 = time.monotonic()
+    result = CliRunner().invoke(cli, ["listen", "--timeout", str(LONG)], prog_name="pager")
+    took = time.monotonic() - t0
+    t.join()
+    assert result.exit_code == 0, (result.exit_code, result.output)
+    assert result.stdout.strip(), "an exit 0 with no page"
+    assert took < SOON, took
+
+
+def test_the_banner_names_the_watch(rig):
     rig.box()
     result = CliRunner().invoke(cli, ["listen", "--timeout", "0.3"], prog_name="pager")
-    no_traceback(result)
-    assert result.exit_code == pager.EX_UNSUPPORTED == 5, (result.exit_code, result.stderr)
-    assert result.stdout == ""
-    assert result.stderr.splitlines() == [pager.cannot_listen_line()]
+    assert result.exit_code == _detect.EX_TIMEOUT, result.output
+    assert "behind the watch (new/'s mtime every 0.1s)" in result.stderr
 
 
-def test_a_refused_listen_leaves_no_stamp_claiming_it_listens(rig, no_kqueue):
-    rig.box()
-    CliRunner().invoke(cli, ["listen", "--timeout", "0.3"], prog_name="pager")
-    assert not rig.stamp(_seat.LISTENING_STAMP).exists()
-    assert not rig.stamp(_seat.MONITOR_ARMED_STAMP).exists()
-    assert _seat.is_listening(rig.seat, SESSION) is None
-
-
-def test_a_refused_listen_still_refuses_under_quiet(rig, no_kqueue):
-    """`--quiet` is "exit code only" for a page; a refusal is never quiet."""
-    rig.box()
-    result = CliRunner().invoke(cli, ["listen", "--quiet", "--timeout", "0.3"],
-                                prog_name="pager")
-    assert result.exit_code == 5
-    assert result.stderr.splitlines() == [pager.cannot_listen_line()]
-
-
-def test_the_monitor_says_it_once_on_stdout_and_exits_5(rig, no_kqueue):
-    rig.box()
-    result = CliRunner().invoke(cli, ["listen", "--monitor"], prog_name="pager")
-    no_traceback(result)
-    assert result.exit_code == 5, (result.exit_code, result.output)
-    assert result.stdout.splitlines() == [pager.cannot_listen_line()]
-    assert "DEAF" not in result.output
-    assert not rig.stamp(_seat.LISTENING_STAMP).exists()
-    assert not rig.stamp(_seat.MONITOR_ARMED_STAMP).exists()
-
-
-def test_the_listen_help_documents_exit_5():
-    result = CliRunner().invoke(cli, ["listen", "--help"], prog_name="pager")
-    assert "5 this platform has no kqueue, so the pager cannot listen here" in result.output
-
-
-# -- the Stop hook: silent where the pager cannot listen ----------------------
-
-@has_kqueue
-def test_control_stop_still_nags_where_there_is_kqueue(rig):
-    r = stop()
-    assert r.exit_code == 2
-    assert r.stderr.strip() == pager.LINE_NOT_LISTENING
-
-
-def test_stop_is_silent_on_a_plain_seat(rig, no_kqueue):
-    for _ in range(3):                    # every turn end, not just the first
-        r = stop()
-        assert r.exit_code == 0 and r.stdout == "" and r.stderr == "", r.output
-
-
-@has_kqueue
-def test_control_stop_says_deaf_on_a_required_seat_where_there_is_kqueue(rig):
-    rig.required()
-    r = stop()
-    assert r.exit_code == 2 and r.stderr.startswith("pager: DEAF - "), r.output
-
-
-def test_stop_is_silent_on_a_required_seat(rig, no_kqueue):
-    rig.required()
-    r = stop()
-    assert r.exit_code == 0 and r.stdout == "" and r.stderr == "", r.output
-
-
-def test_stop_is_silent_on_a_required_seat_whose_monitor_stamp_was_left(rig, no_kqueue):
-    """A `monitor-armed` stamp left by an earlier build: still nothing."""
-    rig.required()
-    write(rig.stamp(_seat.MONITOR_ARMED_STAMP), "")
-    r = stop()
-    assert r.exit_code == 0 and r.stderr == "", r.output
-
-
-# -- the PostToolBatch hook: the platform line, once ----------------------
-
-def test_batch_says_the_platform_line_once_not_twice(rig, no_kqueue):
-    first = batch()
-    assert first.exit_code == 0, first.output
-    assert said(first) == [pager.cannot_listen_line()]
-    assert pager.LINE_NOT_LISTENING not in first.stdout
-    second = batch()
-    assert second.exit_code == 0
-    assert said(second) == [], "said twice"
-
-
-@has_kqueue
-def test_control_batch_says_not_listening_where_there_is_kqueue(rig):
-    assert said(batch()) == [pager.LINE_NOT_LISTENING]
-
-
-def test_batch_on_a_required_seat_says_the_platform_line_not_deaf(rig, no_kqueue):
-    rig.required()
-    first = said(batch())
-    assert first == [pager.cannot_listen_line()]
-    assert said(batch()) == []
-
-
-def test_batch_with_the_hooks_off_on_a_required_seat_says_it_once(rig, no_kqueue):
-    rig.hooks(HOOKS_OFF)
-    rig.required()
-    assert said(batch()) == [pager.cannot_listen_line()]
-    assert said(batch()) == []
-
-
-def test_batch_with_the_hooks_off_on_a_plain_seat_is_silent(rig, no_kqueue):
-    rig.hooks(HOOKS_OFF)
-    assert said(batch()) == []
-
-
-def test_batch_muted_is_still_muted(rig, no_kqueue):
-    """A seat that muted on purpose keeps the muted line."""
-    write(rig.stamp(_seat.OFF_STAMP), "")
-    assert said(batch()) == [pager.LINE_OFF]
-
-
-def test_deaf_check_names_the_platform_after_the_grace(rig, no_kqueue, monkeypatch):
-    rig.required()
-    assert pager.deaf_check(rig.seat, SESSION) == pager.cannot_listen_line()
-    monkeypatch.setattr(_seat, "claude_age", lambda pid: 1.0)     # in the grace
-    assert pager.deaf_check(rig.seat, SESSION) is None
-
-
-# -- pager status ------------------------------------------------------------
-
-def test_status_reads_the_platform_line_not_the_ways_out(rig, no_kqueue):
-    readings = pager.status_readings(rig.seat, SESSION)
-    assert pager.cannot_listen_line() in readings
-    assert f"pager: {pager.LINE_NO_MONITOR}" not in readings
-
-
-@has_kqueue
-def test_control_status_reads_the_ways_out_where_there_is_kqueue(rig):
+def test_the_tellers_name_the_ways_out_as_they_do_anywhere(rig):
+    """Nothing listens: the Stop hook asks for the re-arm, the ride-along
+    says so, and `pager status` and `pager unmute` name the ways out. Each
+    can be obeyed here."""
+    r = CliRunner().invoke(cli, ["hook", "stop"], input="{}")
+    assert r.exit_code == 2 and r.stderr.strip() == pager.LINE_NOT_LISTENING, r.output
+    r = CliRunner().invoke(cli, ["hook", "batch"], input="{}")
+    said = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"].splitlines()
+    assert said == [pager.LINE_NOT_LISTENING]
     assert f"pager: {pager.LINE_NO_MONITOR}" in pager.status_readings(rig.seat, SESSION)
-
-
-def test_status_stopped_does_not_nag(rig, no_kqueue):
-    rig.box()
-    r = CliRunner().invoke(cli, ["status", "--stopped"], prog_name="pager")
-    assert pager.LINE_NOT_LISTENING not in r.output
-    assert r.exit_code == pager.EX_NOTHING, r.output
-
-
-def test_status_prints_the_platform_line(rig, no_kqueue):
-    rig.box()
-    r = CliRunner().invoke(cli, ["status"], prog_name="pager")
-    no_traceback(r)
-    assert pager.cannot_listen_line() in r.stderr
-
-
-# -- pager mute / unmute: no way out to name ----------------------------------
-
-def test_mute_with_nothing_listening_names_the_platform_not_the_ways_out(rig, no_kqueue):
-    r = CliRunner().invoke(cli, ["mute"], prog_name="pager")
-    no_traceback(r)
-    assert r.exit_code == pager.EX_NOTHING, r.output
-    assert r.output.strip() == ("pager mute: muted session " + SESSION
-                                + ", but nothing is listening: " + pager.cannot_listen_line())
-    assert pager.LINE_NO_MONITOR not in r.output
-
-
-def test_unmute_with_nothing_listening_names_the_platform_not_the_ways_out(rig, no_kqueue):
     r = CliRunner().invoke(cli, ["unmute"], prog_name="pager")
-    no_traceback(r)
-    assert r.exit_code == pager.EX_NOTHING, r.output
-    assert r.output.strip() == f"pager unmute: {pager.cannot_listen_line()}"
-
-
-@has_kqueue
-def test_control_mute_and_unmute_name_the_ways_out_where_there_is_kqueue(rig):
-    for verb in ("mute", "unmute"):
-        r = CliRunner().invoke(cli, [verb], prog_name="pager")
-        assert r.exit_code == pager.EX_NOTHING, r.output
-        assert r.output.strip().endswith(pager.LINE_NO_MONITOR), r.output
-
-
-# -- the MCP tool rides the same command ---------------------------------------
-
-#: The tool's verb runs in a CHILD, a fresh interpreter, where the rig's
-#: `_seat` patches never land (tests/tool_call.py). So this program hides
-#: `select.kqueue` there, sets the rig's seams to what the rig sets, and the
-#: test names each seam in `tool_child.covered`. It runs `pager.cli` itself,
-#: not as `__main__`, so the patches land on the modules the verb runs in.
-#: The test process keeps its kqueue (no `no_kqueue` here): the event loop
-#: that awaits the tool picks its selector by it.
-CHILD_NO_KQUEUE = f"""
-import select
-from sessionmail import _seat, pager
-vars(select).pop("kqueue", None)
-_seat._ps_table = lambda: ({{{CLAUDE}: 1}}, {{{CLAUDE}: "claude"}})
-_seat._ps_one = lambda pid: ({{}}, {{}})
-_seat.claude_for = lambda session, ps=None, me=None, live=None: {CLAUDE}
-_seat.claude_age = lambda pid: 600.0
-_seat.idle_seconds = lambda session, now=None: None
-pager.cli(prog_name="pager")
-"""
-
-#: What CHILD_NO_KQUEUE sets, as `tool_child.covered` names a seam.
-CHILD_COVERS = ("sessionmail._seat._ps_table", "sessionmail._seat._ps_one",
-                "sessionmail._seat.claude_for", "sessionmail._seat.claude_age",
-                "sessionmail._seat.idle_seconds")
-
-
-def test_the_mcp_listen_tool_refuses_with_exit_5_and_the_line(rig, tool_child, monkeypatch):
-    pytest.importorskip("mcp")
-    from mcp.server.mcpserver.exceptions import ToolError
-    from tool_call import call
-
-    from sessionmail import _mcp
-    tool_child.covered.update(CHILD_COVERS)
-    monkeypatch.setitem(_mcp.COMMANDS, "pager", [sys.executable, "-P", "-c", CHILD_NO_KQUEUE])
-    tool = {n: fn for n, fn, _ in _mcp.tools(cli, "pager")}["pager_listen"]
-    with pytest.raises(ToolError) as caught:
-        call(tool)
-    assert str(caught.value) == f"exit {pager.EX_UNSUPPORTED}: {pager.cannot_listen_line()}"
-    assert not rig.stamp("listening").exists()
+    assert r.output.strip().endswith(pager.LINE_NO_MONITOR), r.output

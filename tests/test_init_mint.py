@@ -39,6 +39,8 @@ from pathlib import Path
 
 import anyio
 import pytest
+
+from _shorttmp import short_tmp
 from click.testing import CliRunner
 
 from sessionmail import _init, _mcp, _root, _seat, _sender, _sig, memory
@@ -578,12 +580,11 @@ def test_the_default_probe_signs_through_a_real_agent(boxkey, keydir, monkeypatc
     the REAL `sign_bytes` under it: a real agent holding the box key passes;
     the same agent with the stranger's .pub, and an agent socket that holds
     nothing, do not."""
-    import tempfile
     import time
 
     monkeypatch.setattr(_init, "SIGNER", None)
     monkeypatch.setattr(_sender, "sign_bytes", REAL_SIGN_BYTES)
-    run = tempfile.mkdtemp(prefix="sm-agent-", dir="/tmp")
+    run = short_tmp("sm-agent-")
     sock = os.path.join(run, "a.sock")
     agent = subprocess.Popen(["ssh-agent", "-D", "-a", sock], stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)

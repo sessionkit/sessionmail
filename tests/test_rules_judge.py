@@ -26,7 +26,17 @@ from datetime import datetime, timezone
 
 import pytest
 
-from sessionmail.rules import Facts, Layer, Me, Verdict, built_in, judge, lint, parse
+from sessionmail.rules import (
+    Facts,
+    Layer,
+    Me,
+    Verdict,
+    built_in,
+    judge,
+    lint,
+    parse,
+    untag,
+)
 
 SID = "5c802c34-f0da-2b67-c1f7-c062abd4433a"
 HOST = "hq.tailnet.example"
@@ -247,6 +257,36 @@ def test_from_matches_the_from_address(frm, rule, matched):
 
 def test_a_mail_with_no_from_matches_no_from_condition():
     assert verdict(mail(("Subject", "x")), layer("seat", "wake from:*\n")).rule is None
+
+
+@pytest.mark.parametrize("frm, rule, matched", [
+    # identity v2: a `+` and 8 lower-case hex is a session's short id; the
+    # From is tried whole, then read as its seat (the tag dropped)
+    ("alpha+1a2b3c4d@example.net", "wake from:alpha@*", True),
+    ("alpha+1a2b3c4d@example.net", "wake from:alpha+1a2b3c4d@*", True),   # one session
+    ("alpha+deadbeef@example.net", "wake from:alpha+1a2b3c4d@*", False),  # not another
+    ("alpha+repro-oracle@example.net", "wake from:alpha@*", False),       # an extension stays
+])
+def test_from_reads_a_session_tag_as_its_seat(frm, rule, matched):
+    got = verdict(mail(("From", frm)), layer("seat", rule))
+    assert (got.rule is not None) is matched
+
+
+def test_to_does_not_read_a_session_tag_as_its_seat():
+    got = verdict(mail(("X-Original-To", "alpha+1a2b3c4d@example.net")), layer("seat", "wake to:alpha@*"))
+    assert got.rule is None
+
+
+@pytest.mark.parametrize("address, seat", [
+    ("alpha+1a2b3c4d", "alpha"),
+    ("alpha+1a2b3c4d@example.net", "alpha@example.net"),
+    ("alpha+repro-oracle@example.net", "alpha+repro-oracle@example.net"),
+    ("alpha+1a2b3c4d5@example.net", "alpha+1a2b3c4d5@example.net"),
+    ("alpha+1A2B3C4D@example.net", "alpha+1A2B3C4D@example.net"),
+    ("alpha", "alpha"),
+])
+def test_untag_drops_only_a_session_tag(address, seat):
+    assert untag(address) == seat
 
 
 # ── subject: the decoded Subject ─────────────────────────────────────────────

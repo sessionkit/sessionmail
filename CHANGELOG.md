@@ -9,7 +9,37 @@ writer and mirrors it into `.claude-plugin/plugin.json` and `marketplace.json`.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- `pager listen` works on Linux.
+- Send a picture or data beside the words: `message send --part FILE` (SVG,
+  JSON, CSV or XML).
+- Make a mailbox inside another: `message setup --box NAME --inside BOX`.
+- A spoken line can end the agent's turn, which saves a model call. Off until
+  you set `over`.
+- A privileged agent can set another agent's pager rules:
+  `pager rule add --seat --for WHO`.
+
+### Changed
+
+- Big mailboxes list fast: 92,000 mails went from 23 seconds to under one.
+- Long things you say arrive whole. They were cut at 2,000 characters; now about
+  8,500 fit.
+- Mail that woke an agent comes first, and is never folded into a count.
+- A mail cut short names the one command that reads the rest.
+
+### Fixed
+
+- A busy hour jammed the mail. Run `message setup` once to get this.
+- The same mail showed up twice when it came by two addresses.
+- An agent got its own mail back, and was woken by it.
+- On Linux, mail to an agent's name did not reach it.
+- `message setup` in a test home changed the real mail script.
+
 ## [0.4.0] - 2026-11-15
+
 ### Fixed: a reply to an unknown Message-ID no longer waits on a walk of the whole mail root
 
 - **The parent lookup has a 1 s budget.** To build `References:`, a reply
@@ -56,6 +86,7 @@ writer and mirrors it into `.claude-plugin/plugin.json` and `marketplace.json`.
   longer marks the index built: setup asks `notmuch count '*'`, and treats
   only `.notmuch/xapian` at `database.path` as a database. A profile
   written while notmuch was missing gets its index on the next run.
+
 ### Changed: the specs moved to the project's OpenSpec store
 
 - **`openspec/` is now a pointer.** The specs, the open changes and
@@ -84,6 +115,7 @@ writer and mirrors it into `.claude-plugin/plugin.json` and `marketplace.json`.
   the tag is already on the public repo. The README in git keeps its
   relative links. `scripts/release.py` now names `make pypi-dist` as the
   step after the push.
+
 ### Added: service files, so `sessionkit service` finds sessionmail's jobs
 
 - **`message seat agent --install ADDRESS` declares the seat agent** in
@@ -200,6 +232,7 @@ writer and mirrors it into `.claude-plugin/plugin.json` and `marketplace.json`.
   message and lists that same box (`message setup --box claude`, `message
   send claude -s hi --no-body`, `message list claude`), and says why a bare
   `message list` under Claude Code does not show it.
+
 ## [0.3.3] - 2026-11-08
 
 **Needs sessiontools 0.3.3 or newer** (was 0.3.2).
@@ -760,8 +793,6 @@ Known issue: with hooks on, a one-shot `claude -p` may arm `pager listen` when t
   parse once more before it stops counting that session live, naming the
   file on stderr if it still fails.
 
-### Fixed
-
 - **Two MCP tool calls that overlap on one server no longer swap or merge
   their replies** (SM-926). Every tool but `message_send` ran its verb
   in-process through click's `CliRunner`, which swaps the process-global
@@ -771,29 +802,9 @@ Known issue: with hooks on, a one-shot `claude -p` may arm `pager listen` when t
   its verb in a fresh process through the one runner `message_send` already
   used: D10 (*a long-running door starts each send afresh*) extended to every
   tool, on D09's one shared core. Replies are unchanged (exit 0 is stdout;
-  otherwise `exit N: ` + stderr + stdout, a stub's line bare). A verb that
+  otherwise `exit N:`, a space, stderr, stdout, a stub's line bare). A verb that
   crashes is now that error with its traceback, and a client's cancel kills
   any tool's child, not only send's.
-
-### Changed
-
-- **sessionmail needs sessiontools 0.3.0 or later** (SM-947). The floor
-  was 0.1.0, so `uv.lock` stayed at 0.1.0 while a fresh `uv tool install`
-  takes the newest release. The tests ran against a sessiontools version
-  that no new install gets, and the four SM-875 agreement tests in
-  `tests/test_operator_home.py` were skipped. The lock now resolves 0.3.0.
-- **`message setup` runs `notmuch new --no-hooks` once, on its own empty
-  profile, and one run names every step left** (SM-899). A fresh host took
-  three runs before. A new step, `notmuch-index`, builds sessionmail's own
-  index once, through `--config=<profile>`, and only when no database is
-  there. A database already there is left alone, and the step says so.
-  With no notmuch found, the plan still names that `new` and the hook step
-  that waits on it. The run ends with one numbered list of what is left
-  and the line to run next. Exit codes are unchanged. This changes a
-  documented promise: setup used to run no `notmuch new`.
-  [docs/message-setup.md](docs/message-setup.md).
-
-### Fixed
 
 - **`pager -h` states the default and its real exits** (SM-466). The top
   page now says that mail to this session's id wakes this session and
@@ -802,8 +813,6 @@ Known issue: with hooks on, a one-shot `claude -p` may arm `pager listen` when t
   exit line said `1 usage`, but `pager` exits 2 for a usage error, the
   same code as could-not-look; it now reads `0 ok · 2 usage, or could not
   look`. Help text only: no behaviour changed.
-
-### Fixed
 
 - **`memory wake` shows a seat the letters addressed to it, from the box
   postfix delivers to.** A stray flat directory with a project's name, beside
@@ -829,6 +838,24 @@ Known issue: with hooks on, a one-shot `claude -p` may arm `pager listen` when t
   without exactly one version line, the release refuses and pyproject is
   untouched. A missing uv.lock is refused too. A bump needs no network,
   changes no other uv.lock line, and `uv lock --check` passes.
+
+### Changed
+
+- **sessionmail needs sessiontools 0.3.0 or later** (SM-947). The floor
+  was 0.1.0, so `uv.lock` stayed at 0.1.0 while a fresh `uv tool install`
+  takes the newest release. The tests ran against a sessiontools version
+  that no new install gets, and the four SM-875 agreement tests in
+  `tests/test_operator_home.py` were skipped. The lock now resolves 0.3.0.
+- **`message setup` runs `notmuch new --no-hooks` once, on its own empty
+  profile, and one run names every step left** (SM-899). A fresh host took
+  three runs before. A new step, `notmuch-index`, builds sessionmail's own
+  index once, through `--config=<profile>`, and only when no database is
+  there. A database already there is left alone, and the step says so.
+  With no notmuch found, the plan still names that `new` and the hook step
+  that waits on it. The run ends with one numbered list of what is left
+  and the line to run next. Exit codes are unchanged. This changes a
+  documented promise: setup used to run no `notmuch new`.
+  [docs/message-setup.md](docs/message-setup.md).
 
 ## [0.3.0] - 2026-10-24
 
@@ -1042,7 +1069,7 @@ Known issue: with hooks on, a one-shot `claude -p` may arm `pager listen` when t
   shortened: <k> over; the cap is <N>: ...)`, so the sender rewrites it. N
   is the host's line in `~/.sessionmail/rules.locked`, default 10; no seat
   variable, rules file or flag can raise it. The cap counts the overage (a
-  trailing ` EOM` not counted), not the characters removed: a subject 10
+  trailing `EOM` and its space not counted), not the characters removed: a subject 10
   over can lose ~10 + 3 + a partial word. The notice and the counter still report the true count removed. A
   subject that fits and is only folded is never capped. `0` and negative
   values are INVALID, as is `ten`: the line is named and skipped, every send
@@ -1847,6 +1874,83 @@ Known issue: with hooks on, a one-shot `claude -p` may arm `pager listen` when t
   converts. `mail.schema.json` (JSON Schema 2020-12) and the template are
   installed beside the file, and the schema ships as package data.
 
+- **The pager's hooks are OFF until `~/.session/mail/settings.json` turns
+  them on, and sessionmail no longer knows about roles** (SM-450,
+  changes/pager-settings-file).
+  The Stop and PostToolBatch hooks speak only when that file holds
+  `"hooks": true`, the one setting. When the file is missing, the
+  ride-along writes it from the template, `{"version": 1, "hooks": false}`,
+  atomically and never over an existing file, and says so once. A faulty
+  file is off and says so once. `SESSIONMAIL_PAGER=off` still wins, the
+  `pager` commands ignore the file, and mail-guard stays on. Off means
+  silent, mail included. With the hooks on, every seat with no listener is
+  nagged: SM-410's `TASKMASTER_ROLE` and address-role exemption is gone,
+  and its `off` stamp stays. The ride-along gives its state line once,
+  then only on change. **Upgrading turns the hooks off** until the file
+  says `"hooks": true`. `pager listen --help` is trimmed back under the
+  fold, with nothing dropped.
+- **Idle is one second, and the pager reads Claude Code's status file
+  itself** (changes/idle-one-second): five seconds added too much latency,
+  for voice most of all. `DEFAULT_IDLE_SECONDS`
+  60 -> 1 and `IDLE_POLL_SECONDS` 5 -> 1. The 5 existed because the verdict
+  came from `session get idle`, a subprocess (0.37 s wall, measured)
+  that ten listeners polling every second would turn into a core; now
+  `_seat.idle_seconds` reads the sidecar Claude Code writes under
+  `~/.claude/sessions/<pid>.json` (matched on `sessionId`; same directory
+  rule as session-list's `SESSION_SIDECAR_DIR`, same verdict rule as
+  session-get's: `busy` -> 0, else seconds since `updatedAt`), in
+  microseconds, and shells out only when no sidecar names the session.
+  A seat that has stopped is paged within about a second of going idle;
+  `SESSIONMAIL_IDLE_SECONDS` still overrides.
+- **`message list` shows the newest 40 by default**, and its last line says
+  how many rows it hid. `-n 0` or `-n all` show every row; an explicit `-n N`
+  is unchanged: one unbounded listing had put 8,416 rows in a shell
+  (`openspec/specs/message/spec.md`, "A listing defaults to the newest 40");
+  SM-122 `the-quiet-page`.
+
+  **The index it prints did not change and deliberately cannot**: it is the
+  box's own, 1-based, oldest first over `new/` and `cur/`, assigned before any
+  filter or cut runs — so a row's number is the same in a cut listing and a
+  full one, and a number pasted into `message read` opens the same message
+  from either. The default cut is disclosed like every other filter, as
+  `N older than the newest 40`; a user-typed `-n` still reads `older than -n N`
+  rather than being reported as a default nobody chose.
+
+  Two smaller consequences, both visible: `-n` is now parsed by the command
+  rather than by click's `int`, so `all` is a value instead of a usage error
+  and a bad one names what it takes; and a NEGATIVE `-n`, which used to mean
+  "show everything" in silence, is now a usage error. Footer COUNTS are
+  printed grouped (`8,376 hidden`) now that a four-figure one is ordinary —
+  the index column above is not, because that number gets pasted.
+
+- **The queue, the stamps and the marks moved under the session id**:
+  `~/.sessionmail/sessions/<session-id>/{ride,stamps,marks}`, where they were
+  `~/.sessionmail/seats/<seat>/{ride/<session>,stamps/<session>,marks}`.
+  Everything a page reads keys on the SESSION, never the seat: the seat was
+  never the thing. A seat is now a NAME (the
+  column in a marks line, the doorbell's address) and it MAY be absent: a
+  seatless session gets the same page a seated one gets, off the same files —
+  measured byte for byte with the real `pager listen`. **Marks are per
+  session**: a successor inherits none of them, and `message mark`'s
+  page no longer promises that they survive succession. `message list
+  --unread` is now what THIS SESSION has not read, not what a seat invented
+  from the box's name had marked. Subscriptions are unchanged and stay with
+  the seat, as does the layout for a run with **no session id at all**.
+  **Nothing migrates existing files**: an old
+  `seats/<seat>/marks` is left where it is, unread — which for marks is the
+  intended behaviour, and for the queue and the stamps costs at most one
+  re-page. SM-122.
+- The marks line is now `<stamp> <message-id> <mark> <seat> <session-id>
+  [reason ...]`: time
+  first because the file is a log, seat before session because the seat is
+  the name a human reads, the reason free text and last. The seat column is
+  what the resolver said - a bare session writes its own id, never `none` -
+  and a seat with no session writes `-`. `message mark` gains `--reason
+  TEXT`. The four-field line every seat wrote before this change is still
+  read (as seat `-`) for one release, so a `done` already on disk stays
+  done; `_seat.read_mark_events` keeps every field, `read_marks` stays the
+  id-to-marks view.
+
 ### Added
 
 - **The notmuch hook can run one command after each index run**
@@ -1993,84 +2097,82 @@ Known issue: with hooks on, a one-shot `claude -p` may arm `pager listen` when t
   seat (a ride-along never creates what it measures) and now names `pager
   listen`. Before this, every seat's two files had been typed by hand.
 
-### Changed
-
-- **The pager's hooks are OFF until `~/.session/mail/settings.json` turns
-  them on, and sessionmail no longer knows about roles** (SM-450,
-  changes/pager-settings-file).
-  The Stop and PostToolBatch hooks speak only when that file holds
-  `"hooks": true`, the one setting. When the file is missing, the
-  ride-along writes it from the template, `{"version": 1, "hooks": false}`,
-  atomically and never over an existing file, and says so once. A faulty
-  file is off and says so once. `SESSIONMAIL_PAGER=off` still wins, the
-  `pager` commands ignore the file, and mail-guard stays on. Off means
-  silent, mail included. With the hooks on, every seat with no listener is
-  nagged: SM-410's `TASKMASTER_ROLE` and address-role exemption is gone,
-  and its `off` stamp stays. The ride-along gives its state line once,
-  then only on change. **Upgrading turns the hooks off** until the file
-  says `"hooks": true`. `pager listen --help` is trimmed back under the
-  fold, with nothing dropped.
-- **Idle is one second, and the pager reads Claude Code's status file
-  itself** (changes/idle-one-second): five seconds added too much latency,
-  for voice most of all. `DEFAULT_IDLE_SECONDS`
-  60 -> 1 and `IDLE_POLL_SECONDS` 5 -> 1. The 5 existed because the verdict
-  came from `session get idle`, a subprocess (0.37 s wall, measured)
-  that ten listeners polling every second would turn into a core; now
-  `_seat.idle_seconds` reads the sidecar Claude Code writes under
-  `~/.claude/sessions/<pid>.json` (matched on `sessionId`; same directory
-  rule as session-list's `SESSION_SIDECAR_DIR`, same verdict rule as
-  session-get's: `busy` -> 0, else seconds since `updatedAt`), in
-  microseconds, and shells out only when no sidecar names the session.
-  A seat that has stopped is paged within about a second of going idle;
-  `SESSIONMAIL_IDLE_SECONDS` still overrides.
-- **`message list` shows the newest 40 by default**, and its last line says
-  how many rows it hid. `-n 0` or `-n all` show every row; an explicit `-n N`
-  is unchanged: one unbounded listing had put 8,416 rows in a shell
-  (`openspec/specs/message/spec.md`, "A listing defaults to the newest 40");
-  SM-122 `the-quiet-page`.
-
-  **The index it prints did not change and deliberately cannot**: it is the
-  box's own, 1-based, oldest first over `new/` and `cur/`, assigned before any
-  filter or cut runs — so a row's number is the same in a cut listing and a
-  full one, and a number pasted into `message read` opens the same message
-  from either. The default cut is disclosed like every other filter, as
-  `N older than the newest 40`; a user-typed `-n` still reads `older than -n N`
-  rather than being reported as a default nobody chose.
-
-  Two smaller consequences, both visible: `-n` is now parsed by the command
-  rather than by click's `int`, so `all` is a value instead of a usage error
-  and a bad one names what it takes; and a NEGATIVE `-n`, which used to mean
-  "show everything" in silence, is now a usage error. Footer COUNTS are
-  printed grouped (`8,376 hidden`) now that a four-figure one is ordinary —
-  the index column above is not, because that number gets pasted.
-
-- **The queue, the stamps and the marks moved under the session id**:
-  `~/.sessionmail/sessions/<session-id>/{ride,stamps,marks}`, where they were
-  `~/.sessionmail/seats/<seat>/{ride/<session>,stamps/<session>,marks}`.
-  Everything a page reads keys on the SESSION, never the seat: the seat was
-  never the thing. A seat is now a NAME (the
-  column in a marks line, the doorbell's address) and it MAY be absent: a
-  seatless session gets the same page a seated one gets, off the same files —
-  measured byte for byte with the real `pager listen`. **Marks are per
-  session**: a successor inherits none of them, and `message mark`'s
-  page no longer promises that they survive succession. `message list
-  --unread` is now what THIS SESSION has not read, not what a seat invented
-  from the box's name had marked. Subscriptions are unchanged and stay with
-  the seat, as does the layout for a run with **no session id at all**.
-  **Nothing migrates existing files**: an old
-  `seats/<seat>/marks` is left where it is, unread — which for marks is the
-  intended behaviour, and for the queue and the stamps costs at most one
-  re-page. SM-122.
-- The marks line is now `<stamp> <message-id> <mark> <seat> <session-id>
-  [reason ...]`: time
-  first because the file is a log, seat before session because the seat is
-  the name a human reads, the reason free text and last. The seat column is
-  what the resolver said - a bare session writes its own id, never `none` -
-  and a seat with no session writes `-`. `message mark` gains `--reason
-  TEXT`. The four-field line every seat wrote before this change is still
-  read (as seat `-`) for one release, so a `done` already on disk stays
-  done; `_seat.read_mark_events` keeps every field, `read_marks` stays the
-  id-to-marks view.
+- `memory ls|tree|cat|run` have bodies at the strangler level:
+  each is the click front door handing its authored flags to the bash
+  `session mail ls|tree|cat|run` as the oracle (`src/sessionmail/_mhs.py`;
+  `--id` becomes `--resolve`, `--full` becomes `--bodies`), printing what it
+  printed and exiting as it exited. The filesystem view, signed membership,
+  the root hint and the signature-checked wake are the bash's until each is
+  ported. `--box` is refused as not carried, not dropped. Nine hermetic tests
+  over a fake oracle. Fifteen of fifteen verbs run; nothing exits 69.
+- `message tree ID [--depth N] [--all] [--dates]` has a body: a thread's
+  subjects as a tree from the seat's own box, read by bytes (In-Reply-To
+  and References to a fixed point, so a reply to a reply is found from the
+  root), oldest first at every level, superseded hidden and counted unless
+  `--all`, `--depth` cutting below the top, `--dates` adding the sender's
+  date, and the last line the token cost of what was printed (an estimate,
+  marked ≈; `src/sessionmail/_tokens.py`). Five hermetic tests. Eleven
+  verbs built; the `message` group is complete.
+- `message send TO [TO...] -s SUBJECT (-f FILE | --no-body) [options]` has a
+  body: the click front door with the bash `session-mail-send` as the ORACLE
+  behind it (the strangle plan) for signing, the multipart form
+  for a human reader, threading-id lookup, the deliverability preflight and the
+  transport. Checked at the door, before anything is written: a subject over
+  69 characters (`SESSIONMAIL_SUBJECT_LIMIT`) or not ASCII is refused with
+  the remedy; a subject that could execute is refused unless
+  `SESSIONMAIL_SUBJECT_GUARD=off`; a comma or line break in a recipient and
+  the HTML-escaped id form are refused; no body is usage, and a subject
+  ending with a space and `EOM` implies `--no-body`; `-f -` spools stdin as bytes into a
+  private file the oracle reads. A second To rides as Cc of the same
+  message (one To is what the transport carries), and `--header` carries
+  what the oracle can (`X-Task`, `X-Project`) and refuses the rest.
+  `src/sessionmail/_send.py`. Twelve hermetic tests over a fake oracle.
+  Ten verbs built.
+- `message read [BOX] N|ID [--peek] [--thread] [--full] [--raw]` has a
+  body: compact headers and the text part (cut at 40 lines / ~400 tokens
+  unless `--full`, and it says so), `--thread` the whole thread oldest
+  first, `--raw` the file verbatim. The read is an EVENT: one line appended
+  to the reader's seat marks by `_seat.write_mark`, the only writer; the
+  maildir is never renamed or flagged, and `--peek` prints where the file
+  still sits as its proof (specs/pager, "Read is not terminal"). Nine
+  hermetic tests. Nine verbs built.
+- `message list [BOX] [--unread] [--from M] [--subject RE] [--to ADDR] [-n N]`
+  has a body: one line per message - index, N/. for new/cur, sender, subject -
+  read by bytes from the physical box (`src/sessionmail/_maildir.py`: the
+  session-mail-list enumeration, new/ and cur/ sorted by maildir key, 1-based
+  over all, headers only; never renames, flags or claims). Superseded
+  messages are hidden; `--unread` reads the seat's marks, never the maildir
+  flag; an EOM message with no body carries `(no body)`. The footer says
+  what was hidden and why, every filter counted (specs/message, "A listing
+  discloses what it hid" and the EOM requirement). Nine hermetic tests;
+  4,334 real messages listed in 1.2 s. Eight verbs built.
+- The MCP door (a stateless MCP server
+  from the same model as the CLI): `message mcp [--transport stdio|http]`
+  serves message's verbs as MCP tools. `src/sessionmail/_mcp.py` reads
+  each tool off its click command - flags become the input schema with
+  the page's help on every property, the page prose is the description,
+  the group page is the server's instructions - so nothing is declared
+  twice and a stub is a stub on both doors (exit 69 becomes a tool error
+  carrying the same words). `http` is Streamable HTTP run stateless: no
+  session id, every request self-contained. `.mcp.json` wires stdio into
+  the plugin. Gates in `tests/test_mcp.py`: same surface, same 400-token
+  budget, same stub over a real client session, and a bare POST answered
+  with no initialize. Thirteen verbs now; `make progress` counts it built.
+- Three servers, one per command:
+  `pager mcp` and `memory mcp` join `message mcp`; the verb is declared
+  once (`_mcp.attach`) and `.mcp.json` wires all three. Fifteen verbs.
+- The CLI scaffold, help-driven:
+  `message`, `pager` and `memory` on the PATH as three console scripts,
+  every verb and flag taken from its authored help page. Bodies are stubs
+  that name the OpenSpec requirement they will satisfy and exit 69, so
+  `make progress` counts what is built by running it. New gates in
+  `tests/test_scaffold.py`: the 40-line / 400-token budget on all 15 pages,
+  `-h` as well as `--help`, and every cited requirement proved to exist.
+- Iteration zero: its own repo; OpenSpec
+  in `openspec/` (package, help, message, memory, pager; two changes) with
+  `RATIFICATION.md` as the record; a Claude Code plugin and skill
+  (`.claude-plugin/`, `skills/sessionmail/`); `make check`, `make test`,
+  `make build`, `make release`.
 
 ### Fixed
 
@@ -2151,85 +2253,6 @@ Known issue: with hooks on, a one-shot `claude -p` may arm `pager listen` when t
   byte on a terminal (measured: `memory ls /` cmp-identical to `session mail
   ls /`, 1269 bytes), and the tool result carries them (measured: 27 lines,
   server stderr empty).
-
-### Added
-
-- `memory ls|tree|cat|run` have bodies at the strangler level:
-  each is the click front door handing its authored flags to the bash
-  `session mail ls|tree|cat|run` as the oracle (`src/sessionmail/_mhs.py`;
-  `--id` becomes `--resolve`, `--full` becomes `--bodies`), printing what it
-  printed and exiting as it exited. The filesystem view, signed membership,
-  the root hint and the signature-checked wake are the bash's until each is
-  ported. `--box` is refused as not carried, not dropped. Nine hermetic tests
-  over a fake oracle. Fifteen of fifteen verbs run; nothing exits 69.
-- `message tree ID [--depth N] [--all] [--dates]` has a body: a thread's
-  subjects as a tree from the seat's own box, read by bytes (In-Reply-To
-  and References to a fixed point, so a reply to a reply is found from the
-  root), oldest first at every level, superseded hidden and counted unless
-  `--all`, `--depth` cutting below the top, `--dates` adding the sender's
-  date, and the last line the token cost of what was printed (an estimate,
-  marked ≈; `src/sessionmail/_tokens.py`). Five hermetic tests. Eleven
-  verbs built; the `message` group is complete.
-- `message send TO [TO...] -s SUBJECT (-f FILE | --no-body) [options]` has a
-  body: the click front door with the bash `session-mail-send` as the ORACLE
-  behind it (the strangle plan) for signing, the multipart form
-  for a human reader, threading-id lookup, the deliverability preflight and the
-  transport. Checked at the door, before anything is written: a subject over
-  69 characters (`SESSIONMAIL_SUBJECT_LIMIT`) or not ASCII is refused with
-  the remedy; a subject that could execute is refused unless
-  `SESSIONMAIL_SUBJECT_GUARD=off`; a comma or line break in a recipient and
-  the HTML-escaped id form are refused; no body is usage, and a subject
-  ending ` EOM` implies `--no-body`; `-f -` spools stdin as bytes into a
-  private file the oracle reads. A second To rides as Cc of the same
-  message (one To is what the transport carries), and `--header` carries
-  what the oracle can (`X-Task`, `X-Project`) and refuses the rest.
-  `src/sessionmail/_send.py`. Twelve hermetic tests over a fake oracle.
-  Ten verbs built.
-- `message read [BOX] N|ID [--peek] [--thread] [--full] [--raw]` has a
-  body: compact headers and the text part (cut at 40 lines / ~400 tokens
-  unless `--full`, and it says so), `--thread` the whole thread oldest
-  first, `--raw` the file verbatim. The read is an EVENT: one line appended
-  to the reader's seat marks by `_seat.write_mark`, the only writer; the
-  maildir is never renamed or flagged, and `--peek` prints where the file
-  still sits as its proof (specs/pager, "Read is not terminal"). Nine
-  hermetic tests. Nine verbs built.
-- `message list [BOX] [--unread] [--from M] [--subject RE] [--to ADDR] [-n N]`
-  has a body: one line per message - index, N/. for new/cur, sender, subject -
-  read by bytes from the physical box (`src/sessionmail/_maildir.py`: the
-  session-mail-list enumeration, new/ and cur/ sorted by maildir key, 1-based
-  over all, headers only; never renames, flags or claims). Superseded
-  messages are hidden; `--unread` reads the seat's marks, never the maildir
-  flag; an EOM message with no body carries `(no body)`. The footer says
-  what was hidden and why, every filter counted (specs/message, "A listing
-  discloses what it hid" and the EOM requirement). Nine hermetic tests;
-  4,334 real messages listed in 1.2 s. Eight verbs built.
-- The MCP door (a stateless MCP server
-  from the same model as the CLI): `message mcp [--transport stdio|http]`
-  serves message's verbs as MCP tools. `src/sessionmail/_mcp.py` reads
-  each tool off its click command - flags become the input schema with
-  the page's help on every property, the page prose is the description,
-  the group page is the server's instructions - so nothing is declared
-  twice and a stub is a stub on both doors (exit 69 becomes a tool error
-  carrying the same words). `http` is Streamable HTTP run stateless: no
-  session id, every request self-contained. `.mcp.json` wires stdio into
-  the plugin. Gates in `tests/test_mcp.py`: same surface, same 400-token
-  budget, same stub over a real client session, and a bare POST answered
-  with no initialize. Thirteen verbs now; `make progress` counts it built.
-- Three servers, one per command:
-  `pager mcp` and `memory mcp` join `message mcp`; the verb is declared
-  once (`_mcp.attach`) and `.mcp.json` wires all three. Fifteen verbs.
-- The CLI scaffold, help-driven:
-  `message`, `pager` and `memory` on the PATH as three console scripts,
-  every verb and flag taken from its authored help page. Bodies are stubs
-  that name the OpenSpec requirement they will satisfy and exit 69, so
-  `make progress` counts what is built by running it. New gates in
-  `tests/test_scaffold.py`: the 40-line / 400-token budget on all 15 pages,
-  `-h` as well as `--help`, and every cited requirement proved to exist.
-- Iteration zero: its own repo; OpenSpec
-  in `openspec/` (package, help, message, memory, pager; two changes) with
-  `RATIFICATION.md` as the record; a Claude Code plugin and skill
-  (`.claude-plugin/`, `skills/sessionmail/`); `make check`, `make test`,
-  `make build`, `make release`.
 
 ## [0.0.1] - 2026-09-09
 

@@ -933,6 +933,7 @@ sys.stderr.write("postmap: fatal: fake: unexpected argv " + repr(args) + "\\n")
 sys.exit(64)
 """
 ME = __import__("pwd").getpwuid(os.getuid()).pw_name
+REAL_HOME_SPLIT = _operator.home_split
 
 
 def insert_host(env: dict[str, str], tmp_path: Path, *, argv: str | None = None,
@@ -1006,6 +1007,34 @@ def test_a_stale_installed_copy_is_refreshed(env, tmp_path):
     assert detail(out, "delivery").startswith(f"refresh (it is not what setup would write) {target}")
     _rc, out, _ = setup(run)
     assert target.read_bytes() == _setup.render_nm_deliver(kit_profile(run))
+    kept = target.with_name("nm-deliver.old")               # an undo is one copy back
+    assert kept.read_bytes() == _setup.PACKAGED_NM_DELIVER.read_bytes()
+    assert kept.stat().st_mode & 0o777 == 0o755
+    assert f"; the one before is {kept}" in out
+
+
+def test_a_scratch_home_never_writes_the_wrapper_this_host_delivers_by(env, tmp_path, monkeypatch):
+    """23 Dec 2026: setup in a throwaway home, its mail root named, baked that
+    home's config into the live wrapper, and every delivery deferred."""
+    run, target = insert_host(env, tmp_path)
+    monkeypatch.setattr(_setup, "NM_DELIVER_DIR", run.pop(_setup.NM_DELIVER_DIR_VAR))
+    target.write_bytes(HAND_MADE)
+    monkeypatch.setattr(_operator, "settings_home", lambda: tmp_path)
+    monkeypatch.setattr(_operator, "home_split", REAL_HOME_SPLIT)       # conftest stubs it
+    scratch = tmp_path / "scratch-home"
+    scratch.mkdir()
+    split = {**run, "HOME": str(scratch), "SESSIONMAIL_ROOT": str(scratch / ".mail")}
+    before = snapshot(target.parent)
+    for args in (("--dry-run",), ()):
+        rc, out, _ = setup(split, *args)
+        assert state(out, "delivery") == "BLOCKED", out
+        assert f"$HOME is {scratch}, not the account's home" in detail(out, "delivery")
+        assert _setup.NM_DELIVER_DIR_VAR in detail(out, "delivery")
+    assert rc == _setup.EX_REMAINS
+    assert snapshot(target.parent) == before
+    # a folder that is named is a trial's own: it installs there
+    rc, out, _ = setup({**split, _setup.NM_DELIVER_DIR_VAR: str(target.parent)})
+    assert f"installed {target}" in out and str(scratch) in target.read_text()
 
 
 # ── SM-1039: a swap that would defer an address that delivers today ──────────
@@ -1205,7 +1234,7 @@ def test_a_folder_it_cannot_write_is_a_privileged_step_printed_first(env, tmp_pa
     target.parent.chmod(0o555)
     try:
         staged = _setup.staged_nm_deliver(run)
-        line = _setup.sudo_line([_setup.INSTALL, "-m", "0755", str(staged), str(target)])
+        line = _setup.sudo_line([_setup.INSTALL, "-b", "-m", "0755", str(staged), str(target)])
         rc, out, _ = setup(run, "--dry-run")
         privileged = out.split("privileged steps (sudo):\n", 1)[1].split("\nsteps:\n", 1)[0]
         assert "delivery" in privileged and line in privileged, out

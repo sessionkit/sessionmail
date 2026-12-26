@@ -13,7 +13,8 @@ others and no view a message carries of its own:
     pager's `_queue_line`; this module supplies its ADDITIONS (`extras`).
   - the TEXT view, for mail (3.2a): the header line, then the text part
     only (never the raw file, a multipart wrapper or an HTML part), capped
-    at `TEXT_CAP` (2,000) characters, then `… N more - message read <row>`.
+    at `TEXT_CAP` (2,000) characters, then `… N more - message read --full
+    <row>`.
   - the WHOLE view, for a TRUSTED voice turn (3.2b): the header line, then
     every character of the turn, up to 3.1's `CEILING` (O22 (F)).
 
@@ -250,9 +251,10 @@ def _device(msg: Message) -> str:
 class View:
     """One message's view, the header line not included (the pager owns it).
 
-    `kind`    `text` (mail, and UNVERIFIED voice) or `whole` (trusted voice)
+    `kind`    `text` (mail) or `whole` (voice from the ears, trusted or
+              UNVERIFIED: pager fix 3)
     `voice`   True for a TRUSTED voice turn (3.1); False for UNVERIFIED
-              voice, which the budget and the marks treat as mail
+              voice, which the marks treat as mail (it never earns `done`)
     `extras`  the header line's additions, in order
     `body`    the lines that follow the header line (the words, then any
               pointer line). Empty for an empty body
@@ -266,7 +268,8 @@ class View:
               view `[heard ...]`, with no subject, and `extras` carries no
               `device:` (it is in the bracket)
     `unverified` True for UNVERIFIED voice: `body` starts with
-              `UNVERIFIED_FENCE`, and it is never given whole as voice
+              `UNVERIFIED_FENCE`. Since pager fix 3 it is given whole, as a
+              trusted turn is; it is never `voice`
     """
 
     kind: str
@@ -299,10 +302,13 @@ def view(msg: Message, pointer: "str | Callable[[], str]",
     the keeper-signature verdict seam (`_voice.signed_file` for a mail on
     disk); without it no voice mail is trusted.
 
-    Trusted voice: the whole view, every character up to `CEILING`. Mail:
-    the text view, capped at `TEXT_CAP`. UNVERIFIED voice: the text view at
-    `TEXT_CAP`, its body led by `UNVERIFIED_FENCE`, headed by `fenced`'s
-    fields (no speaker), and never `voice`. A mail with no text
+    Voice from the ears, trusted or UNVERIFIED: the whole view, every
+    character up to `CEILING`: the cap follows the class, not the
+    signature (a turn from the keeper may run as long as it runs, signed or
+    not).
+    Mail: the text view, capped at `TEXT_CAP`. UNVERIFIED voice keeps its
+    body led by `UNVERIFIED_FENCE`, headed by `fenced`'s fields (no
+    speaker), and is never `voice`. A mail with no text
     part at all gets one line naming its door, so it is not silently
     wordless. An EMPTY text part gets no line: an EOM subject carries no
     body, and that is what it says."""
@@ -331,7 +337,7 @@ def view(msg: Message, pointer: "str | Callable[[], str]",
     add = extras(msg, voice and spoken is None)
     fence = (UNVERIFIED_FENCE,) if unverified else ()
     words = text_part(msg)
-    kind, cap = (WHOLE, CEILING) if voice else (TEXT, TEXT_CAP)
+    kind, cap = (WHOLE, CEILING) if voice or unverified else (TEXT, TEXT_CAP)
     if words is None:
         return View(kind, voice, add, (*fence, f"… no text part - message read {ptr()}"), 0, 0,
                     textless=True, heard=spoken, unverified=unverified)
@@ -415,12 +421,12 @@ class Budget:
       - a MAIL that would cross the budget is NOT given: it gets the header
         line only, and the budget CLOSES, so the order of what is printed
         is never rearranged to pack a smaller one in behind it;
-      - a TRUSTED VOICE turn is ALWAYS given whole (O12: every turn
-        reaches every subscriber WHOLE), before or after the budget
-        closes. UNVERIFIED voice is not one (`View.voice` False): it is
-        offered as a MAIL. It spends the budget, and one that crosses it closes the
-        budget after it. Cutting a turn to its header view is owed M4 first
-        (tasks.md 2.3), so the budget never does it;
+      - a VOICE turn from the ears, TRUSTED or UNVERIFIED, is ALWAYS
+        given whole (O12: every turn reaches every subscriber WHOLE; pager
+        fix 3 for the unverified), before or after the budget closes. It
+        spends the budget, and one that crosses it closes the budget after
+        it. Cutting a turn to its header view is owed M4 first (tasks.md
+        2.3), so the budget never does it;
       - once closed, every later MAIL gets the header line only.
 
     `past` counts the entries that got the header line only, for the one
@@ -435,7 +441,7 @@ class Budget:
     def admit(self, v: View) -> bool:
         """True when V is given (its body printed); False when it gets the
         header line only, and is counted."""
-        if v.voice:
+        if v.voice or v.unverified:
             self.spent += v.chars
             if self.spent > self.limit:
                 self.closed = True       # closes AFTER it, never before

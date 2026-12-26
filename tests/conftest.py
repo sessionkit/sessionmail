@@ -175,6 +175,21 @@ def interpreter_path(shim_dir: Path, path: str) -> str:
     return os.pathsep.join([*first, path]) if path else os.pathsep.join(first)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def no_store_root(tmp_path_factory):
+    """The runner's `atom` and store root (S12b): the memory verbs ask `atom
+    root` which index to read, and the host's `atom` would answer for the
+    host, or fail under a sandbox HOME and refuse. So PATH starts with an
+    `atom` that says no root is set (exit 3). Session scope: a module's rig
+    copies PATH before any per-test fixture runs."""
+    bin_dir = tmp_path_factory.mktemp("no-root")
+    write_fake(bin_dir / "atom", "#!/bin/sh\nexit 3\n")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', os.defpath)}")
+        patch.delenv("ATOMSTORE_ROOT", raising=False)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def hermetic(tmp_path_factory, monkeypatch):
     sandbox = tmp_path_factory.mktemp("hermetic")
@@ -185,8 +200,11 @@ def hermetic(tmp_path_factory, monkeypatch):
     # and a test whose mail is From ivan (test_pull_imap's ride-queue test)
     # paged at once from such a seat and rode from a worker's. The pager
     # also reads _BURST_SECONDS, _REMIND_MINUTES, _GROUP_AFTER, _DETECT_*,
-    # _QUERY and _PAGER from here. A test that wants one sets it.
-    for var in [v for v in os.environ if v.startswith("SESSIONMAIL_")]:
+    # _QUERY and _PAGER from here. A test that wants one sets it. One is
+    # kept: SESSIONMAIL_TEST_SHORT_DIR is the runner's knob for the suite,
+    # not a seat's, and short_tmp's fail text tells the runner to set it.
+    for var in [v for v in os.environ if v.startswith("SESSIONMAIL_")
+                and v != "SESSIONMAIL_TEST_SHORT_DIR"]:
         monkeypatch.delenv(var, raising=False)
     engine = write_fake(sandbox / "empty-notmuch", EMPTY_ENGINE)
     monkeypatch.setenv(_notmuch.BINARY_VAR, str(engine))
@@ -426,6 +444,7 @@ def hermetic(tmp_path_factory, monkeypatch):
     # beside its own `ps` table.
     monkeypatch.setattr(_seat, "claude_headless", claude_interactive)
     monkeypatch.setenv("SESSION_SIDECAR_DIR", str(sandbox / "no-sidecars-here"))
+    monkeypatch.setenv("SESSION_PI_SIDECAR_DIR", str(sandbox / "no-pi-sidecars-here"))
     # And the runner's CLAUDE_PID (SM-998). Every verb drops the identity
     # words a CLAUDE_PID says were inherited from a claude it does not run
     # under (`_seat.drop_inherited`), so a suite run from a plain pane on a
@@ -585,7 +604,19 @@ def fresh_session() -> str:
 LATENCY = "latency"
 
 
+# The worker fence's two marks (hermetic suites design v2, Lever B2). Each is skipped when HERMETIC=1.
+HERMETIC_MARKS = {
+    "needs_localhost": "binds or connects a TCP port on 127.0.0.1",
+    "needs_host": "needs the host: the system python3, a pty, a tmux server that opens one, the real ssh, a sibling repo or a model cache",
+}
+# A test that uses one of these fixtures, directly or through another fixture, gets its mark.
+FIXTURE_MARKS = {
+}
+
+
 def pytest_configure(config):
+    for name, why in HERMETIC_MARKS.items():
+        config.addinivalue_line("markers", f"{name}: {why}; skipped when HERMETIC=1")
     config.addinivalue_line(
         "markers",
         f"{LATENCY}: a wall-clock bound on how soon something happens; left out "
@@ -605,6 +636,16 @@ def _named_by_id(config) -> set[tuple[Path, str]]:
 
 
 def pytest_collection_modifyitems(config, items):
+    for item in items:
+        for fixture, mark in FIXTURE_MARKS.items():
+            if fixture in getattr(item, "fixturenames", ()):
+                item.add_marker(getattr(pytest.mark, mark))
+    if os.environ.get("HERMETIC") == "1":
+        for item in items:
+            for name in HERMETIC_MARKS:
+                if item.get_closest_marker(name):
+                    item.add_marker(pytest.mark.skip(reason=f"{name}: HERMETIC=1"))
+                    break
     if config.option.markexpr:            # a -m chooses for itself
         return
     named = _named_by_id(config)

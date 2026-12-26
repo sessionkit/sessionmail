@@ -8,7 +8,18 @@ PROPOSED, not ratified: OpenSpec change `store-index`, `specs/package/spec.md`.
   (below). A notmuch config that is not sessionmail's, `~/.notmuch-config`
   included, is never read: it may be a stranger's own mail.
 - `store`: the store's profile (below).
+- `root`: the store root's index (below).
 - anything else: refused, naming the value.
+
+Root mode is for the `memory` verbs alone (`memory_env`). It asks
+`atom root --notmuch-config`: exit 0 prints the profile file to read, exit 3
+means no root is set and the call reads host, and anything else (exits 1 and 2,
+atom's own crash and usage codes, a timeout, `atom` missing) is a refusal,
+never the host index. `memory_env`
+turns the switch on when it is unset and `atom root` does anything but exit 3,
+or `atom` is missing while `$ATOMSTORE_ROOT` is not empty; a switch the caller
+set always wins. So a root set only in atomnote's config, with `atom` missing,
+reads host unseen.
 
 Either way the profile is one FILE, resolved here, passed as
 `--config=<file>` on every call, with `NOTMUCH_CONFIG`, `NOTMUCH_DATABASE`
@@ -64,6 +75,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -74,7 +87,16 @@ from . import _notmuch
 VAR = "SESSIONMAIL_INDEX"
 HOST = "host"
 STORE = "store"
-MODES = (HOST, STORE)
+ROOT = "root"
+MODES = (HOST, STORE, ROOT)
+
+#: What root mode asks, and where a root may be named in the environment.
+ROOT_ASK = ("atom", "root", "--notmuch-config")
+ROOT_VAR = "ATOMSTORE_ROOT"
+ROOT_TIMEOUT = 10
+#: atom root's own answer for no root; 1 and 2 are atom's crash and usage
+#: codes, so they refuse.
+NO_ROOT_EXIT = 3
 
 PROFILE_VAR = "NOTMUCH_PROFILE"
 
@@ -259,10 +281,12 @@ def seat_store(env: dict[str, str] | None = None) -> tuple[str, str, tuple[str, 
     return "", "", (missing,)
 
 
-def _refuse(why: str, tried: tuple[str, ...], profile: str = "") -> Resolved:
+def _refuse(why: str, tried: tuple[str, ...], profile: str = "",
+            kind: str = STORE) -> Resolved:
     detail = f"; tried {'; '.join(tried)}" if tried else ""
-    return Resolved(mode=STORE, profile=profile, tried=tried,
-                    refusal=f"no notmuch profile for this seat: {why}{detail}; {REFUSES_HOST}")
+    return Resolved(mode=kind, profile=profile, tried=tried,
+                    refusal=f"no notmuch profile for this seat: {why}{detail}; "
+                            f"{VAR}={kind} refuses the host index")
 
 
 def host_profile(env: dict[str, str] | None = None) -> tuple[str, str]:
@@ -307,6 +331,58 @@ def _host(env: dict[str, str]) -> Resolved:
     return Resolved(mode=HOST, config=path, profile=name, via=via, tried=tried)
 
 
+def _atom_root(env: dict[str, str]) -> tuple[int | None, str, str]:
+    """(exit, stdout, why) of ROOT_ASK under ENV, `atom` found on ENV's PATH.
+    The exit is None when it never answered: not found, not run, or timed
+    out, and why says which. Otherwise why is stderr's last line."""
+    exe = shutil.which(ROOT_ASK[0], path=env.get("PATH", os.defpath))
+    if exe is None:
+        return None, "", "`atom` is not on PATH"
+    try:
+        done = subprocess.run([exe, *ROOT_ASK[1:]], env=env, capture_output=True,
+                              text=True, errors="replace", timeout=ROOT_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return None, "", f"no answer in {ROOT_TIMEOUT} s"
+    except OSError as exc:
+        return None, "", str(exc)
+    last = done.stderr.strip().splitlines()[-1:]
+    return done.returncode, done.stdout, last[0] if last else ""
+
+
+def _root(env: dict[str, str]) -> Resolved:
+    code, out, why = _atom_root(env)
+    if code == 0:
+        named = out.strip()
+        if not named:
+            return _refuse(f"`{' '.join(ROOT_ASK)}` named no file (empty output)", (),
+                           kind=ROOT)
+        if not Path(named).is_file():
+            return _refuse(f"`{' '.join(ROOT_ASK)}` named {named}, which is not a file", (),
+                           kind=ROOT)
+        return Resolved(mode=ROOT, config=Path(named), via=" ".join(ROOT_ASK))
+    if code == NO_ROOT_EXIT:
+        return _host(env)
+    exit_text = "did not run" if code is None else f"exit {code}"
+    said = f": {why}" if why else ""
+    return _refuse(f"`{' '.join(ROOT_ASK)}` {exit_text}{said}", (), kind=ROOT)
+
+
+def memory_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """ENV (else this process's) for a `memory` verb: a copy with `VAR` set
+    to ROOT when `VAR` is unset or empty and a root may be in play (`atom
+    root` does anything but exit 3, its "no root" (exits 1 and 2 refuse, as a
+    timeout does), or `atom` is missing while `$ATOMSTORE_ROOT` is set).
+    Otherwise ENV itself, unchanged."""
+    env = os.environ if env is None else env
+    if env.get(VAR):
+        return env
+    if shutil.which(ROOT_ASK[0], path=env.get("PATH", os.defpath)) is None:
+        wanted = bool(env.get(ROOT_VAR))
+    else:
+        wanted = _atom_root(env)[0] != NO_ROOT_EXIT
+    return {**env, VAR: ROOT} if wanted else env
+
+
 def resolve(env: dict[str, str] | None = None) -> Resolved:
     """What this process's notmuch calls read. Never raises: a refusal is a
     value, and `require` turns it into `CouldNotLook`."""
@@ -314,10 +390,12 @@ def resolve(env: dict[str, str] | None = None) -> Resolved:
     value = mode(env)
     if value == HOST:
         return _host(env)
+    if value == ROOT:
+        return _root(env)
     if value != STORE:
         return Resolved(mode=value, refusal=(
-            f"{VAR}={value!r} is not a mode: it is {HOST!r} (the default) or "
-            f"{STORE!r}; refusing rather than guess which index to read"))
+            f"{VAR}={value!r} is not a mode: it is {HOST!r} (the default), "
+            f"{STORE!r} or {ROOT!r}; refusing rather than guess which index to read"))
     if PROFILE_VAR in env:
         profile = env[PROFILE_VAR]
         if profile == "":
@@ -384,6 +462,7 @@ __all__ = [
     "PROFILE_KEY_VAR",
     "PROFILE_VAR",
     "REFUSES_HOST",
+    "ROOT",
     "SCRUBBED",
     "SESSIONKIT_PROFILE",
     "STORE",
@@ -397,6 +476,7 @@ __all__ = [
     "host_profile_file",
     "kit_profile_config",
     "kit_profiles",
+    "memory_env",
     "mode",
     "oracle_env",
     "profile_config",

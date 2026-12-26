@@ -20,7 +20,8 @@ REPO = Path(__file__).resolve().parents[1]
 MONITORS = REPO / "monitors" / "monitors.json"
 SHIM = REPO / "hooks" / "pager-monitor"
 OPT_IN = REPO / "plugins" / "pager-monitor"
-#: A PATH with the shell's tools and no `pager` (checked in the test that uses it).
+#: A PATH with the shell's tools and no `pager` of ours (checked in the test
+#: that uses it): Debian and Ubuntu have one of their own there, `less`.
 BARE_PATH = "/usr/bin:/bin"
 
 
@@ -103,7 +104,8 @@ def test_the_shim_text_never_names_a_venv():
 
 def test_no_pager_on_path_says_deaf_on_stdout_and_exits_2(tmp_path):
     for d in BARE_PATH.split(os.pathsep):
-        assert not (Path(d) / "pager").exists(), d
+        theirs = Path(d) / "pager"
+        assert not theirs.exists() or "alternatives" in os.readlink(theirs), d
     shim = _checkout(tmp_path)       # a checkout venv pager exists: still DEAF
     result = subprocess.run([str(shim)], capture_output=True, text=True, timeout=10,
                             env={**os.environ, "PATH": BARE_PATH})

@@ -33,12 +33,9 @@ no claim race between pager and ride-along, nothing given twice.
 - The wait is a **kqueue** on `new/`, capped at **one second**. It ends on a
   change to the directory or when the cap expires, whichever comes first: the
   event only decides how soon the next look happens.
-- The watch needs `select.kqueue`, which BSD and macOS have. On a platform
-  without it, `pager listen` makes no wait at all: it says one line naming the
-  platform and what is missing, writes no stamp, and exits **5**. The pager
-  monitor says that line once, on its stdout; the PostToolBatch hook says it
-  in place of "not listening", once; the Stop hook says nothing, because the
-  re-arm it asks for cannot work there.
+- Where there is no `select.kqueue` (Linux), it asks for `new/`'s **mtime ten
+  times a second** and wakes when that changes. The one-second cap stays behind
+  it. The banner's `poll` line names which of the two is in use.
 - Every look **re-reads the directory**. There is no remembered list, so a file
   that has gone is simply absent and pages nothing.
 - Age is the **inode's mtime**, which for a hardlink is when the mail was
@@ -168,7 +165,6 @@ A rule's conditions are globs (`pager rule --help` has the grammar). Only `*`
 | 1 | usage |
 | 2 | could not look at the box |
 | 3 | already listening (a hand-armed listener holds this session) |
-| 5 | this platform has no `select.kqueue`, so the pager cannot listen here |
 | 124 | `--timeout` ran out with nothing paged |
 
 ## Identity, and the seatless case

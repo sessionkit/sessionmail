@@ -37,7 +37,13 @@ The steps, in this order:
   operator's (`_operator.read()`: `mailbox`, else `default`) and every
   `--box NAME`. Made with `_seat.birth_box`, the birth's own box maker. The
   drop itself still never mints a box. Never a session box (the pager and the
-  SessionStart hook birth those).
+  SessionStart hook birth those). With `--inside BOX`, every `--box NAME`
+  of the call is made in BOX's folder instead, with a `.box` file beside
+  its maildir (`inside_step`): a box inside a box, routed by its own name
+  (`vmailbox-gen`, `inside_rows`) and listed by `message box list`. BOX is
+  a seat's or a project's box; the plan is refused when it is not one, or
+  when NAME would share a map key with another folder. The operator's box
+  is never made inside.
 - `maps`: by the carrier (`regen_step`). Under the drop, DONE: no generator
   runs. Under an MTA, rebuilt once if a box was made, on a host that has
   maps; on a host with none, MANUAL naming `--write-maps`, the opt-in.
@@ -560,6 +566,114 @@ def box_name_problem(name: str) -> str | None:
     return None
 
 
+#: A maildir's own folders: never a box's name inside another box (the walks
+#: skip them, so the box would get no row).
+_MAILDIR_LEAVES = ("new", "cur", "tmp")
+
+
+def inside_parent(agents: Path, parent: str, env: Mapping[str, str]) -> tuple[Path, str]:
+    """(folder, name) of the box `--inside PARENT` names: the maildir PARENT
+    resolves to (`_maildir.resolve_box`, one resolution for every reader) and
+    its name under the boxes folder, `alpha` or `<store>/<project>`.
+    PlanRefused when PARENT is no box, or is one that holds no box inside:
+    a folder outside the boxes folder, a session's box, a store folder
+    (its folders are projects) or a box that is itself inside a box (one
+    level only, as the walks read it)."""
+    from . import _boxes, _maildir
+    flag = f"--inside {parent!r}"
+    try:
+        folder = _maildir.resolve_box(parent, dict(env))[0]
+    except _maildir.NoSuchBox as exc:
+        raise PlanRefused(f"{flag}: no such box ({exc}); a box is made inside a box "
+                          f"that is there: make it first, `{COMMAND} --box NAME`") from None
+    try:
+        rel = folder.resolve().relative_to(agents.resolve())
+    except (OSError, ValueError):
+        raise PlanRefused(f"{flag}: {folder} is not under the boxes folder {agents}; the map "
+                          "walks only that folder, so a box there would get no row") from None
+    parts = rel.parts
+    if len(parts) == 1 and (folder / _boxes.STORE_MARKER).exists():
+        raise PlanRefused(f"{flag}: {folder} is a store folder (it holds {_boxes.STORE_MARKER}): "
+                          "a folder in it is a project's box, not a box inside a box")
+    if _boxes.is_session_id(folder.name):
+        raise PlanRefused(f"{flag}: that is a session's box, which dies with its session; "
+                          "the map looks for no box inside one")
+    if (folder / _boxes.BOX_MARK).exists():
+        raise PlanRefused(f"{flag}: {folder} is itself a box inside a box (it holds "
+                          f"{_boxes.BOX_MARK}): one level only, as the map reads it")
+    project = len(parts) == 2 and (folder.parent / _boxes.STORE_MARKER).exists()
+    if not (len(parts) == 1 or project):
+        raise PlanRefused(f"{flag}: {folder} is not a seat's box ({agents}/NAME) or a "
+                          f"project's (in a folder that holds {_boxes.STORE_MARKER}): the map "
+                          "looks for a box inside those alone")
+    return folder, "/".join(parts)
+
+
+def same_key(agents: Path, name: str, box: Path) -> list[Path]:
+    """Every folder other than BOX that the map generator keys on NAME, from
+    the tree as it is now: `<boxes>/NAME`, a marked store's `NAME` (maildir or
+    not: the generator maps every folder there), and a box of that name
+    inside another box. Two rows on one key: postfix keeps the first in C
+    order, so one of the two would never receive."""
+    from . import _boxes, _maildir
+    want = name.lower()
+    found: list[Path] = []
+    try:
+        flat = [p for p in agents.iterdir() if p.name.lower() == want and p.is_dir()]
+    except OSError:
+        flat = []
+    found += flat
+    for store in _maildir._stores(agents):
+        try:
+            found += [p for p in (agents / store).iterdir()
+                      if p.name.lower() == want and p.is_dir()]
+        except OSError:
+            continue
+    found += [b.path for b in _boxes.walk(agents)
+              if b.kind == "inside" and b.address.lower() == want]
+    try:
+        mine = box.resolve()
+    except OSError:
+        mine = box
+    out: list[Path] = []
+    for p in found:
+        try:
+            other = p.resolve()
+        except OSError:
+            other = p
+        if other != mine and p not in out:
+            out.append(p)
+    return sorted(out)
+
+
+def inside_step(parent: Path, parent_name: str, name: str, made: list[str]) -> Step:
+    """The box NAME inside the box at PARENT: `PARENT/NAME/{cur,new,tmp}` and
+    the mark `PARENT/NAME/.box`. DONE only with `new/` and the mark both
+    there. The mark holds two lines, the box's name and its parent's, and no
+    date, so a run that finishes a half-made box writes the same bytes."""
+    from . import _boxes, _maildir
+    box = parent / name
+    mark = box / _boxes.BOX_MARK
+    body = f"name: {name}\ninside: {parent_name}\n".encode()
+
+    def check() -> tuple[str, str]:
+        if os.path.lexists(box) and not box.is_dir():
+            return BLOCKED, f"{box} is there and is not a directory"
+        if os.path.lexists(mark) and not mark.is_file():
+            return BLOCKED, f"{mark} is there and is not a file"
+        if (box / "new").is_dir() and mark.is_file():
+            return DONE, str(box)
+        return TODO, f"make {box}/{{cur,new,tmp}} (0700) and {mark}"
+
+    def apply() -> str:
+        _maildir.make_maildir(box)
+        if not mark.is_file():
+            _maildir.write_private(mark, body)
+        made.append(name)
+        return f"made {box}, a box inside {parent_name}"
+    return Step(f"box:{name}", f"the box {name}, inside {parent_name}", check=check, apply=apply)
+
+
 def box_step(agents: Path, name: str, made: list[str]) -> Step:
     from . import _seat
     box = agents / name
@@ -1070,6 +1184,9 @@ NM_DELIVER_MARK = "KIT_NOTMUCH_CONFIG="
 #: into a throwaway prefix).
 NM_DELIVER_DIR = "/usr/local/etc/postfix-agents"
 NM_DELIVER_DIR_VAR = "SESSIONMAIL_NM_DELIVER_DIR"
+#: What the wrapper that was there is kept as, beside the new one: the suffix
+#: macOS's `install -b` gives it too, on the privileged path.
+NM_DELIVER_KEPT = ".old"
 #: The pipe service docs/postfix-configuration.md names for index at delivery.
 INSERT_SERVICE = "nminsert"
 DELIVERY_STEP = "delivery"
@@ -1289,8 +1406,10 @@ def delivery_step(env: Mapping[str, str], profile: Step) -> Step:
     - DONE, nothing installed: no postconf to ask, or master.cf has no
       `nminsert/unix` service. Not an insert host: setup never switches a
       host to index at delivery, so it installs no wrapper nothing runs.
-    - BLOCKED: postconf fails; the service runs as another `user=` (the
-      profile baked in would be the wrong user's); the profile cannot be
+    - BLOCKED: postconf fails; $HOME is not the account's home and no
+      variable names the folder (a scratch home would bake its own config
+      into the wrapper every delivery runs); the service runs as another
+      `user=` (the profile baked in would be the wrong user's); the profile cannot be
       named, or its path cannot be baked (refused here, at install); or the
       profile's file is not there and PROFILE (the `notmuch-profile` step,
       read before this one) will not write it. A wrapper that bakes in a
@@ -1308,10 +1427,12 @@ def delivery_step(env: Mapping[str, str], profile: Step) -> Step:
     - TODO: install or refresh it. Written directly when its folder is
       writable; else a privileged step, `sudo -- install -m 0755 <staged>
       <target>`, after setup stages the rendered copy (`staged_nm_deliver`).
+    A wrapper that is written over is kept beside it, as NM_DELIVER_KEPT.
     The folder is `$SESSIONMAIL_NM_DELIVER_DIR`, else NM_DELIVER_DIR."""
-    from . import _index
+    from . import _index, _operator
     target_dir = Path(env.get(NM_DELIVER_DIR_VAR) or NM_DELIVER_DIR)
     target = target_dir / "nm-deliver"
+    kept = target.with_name(target.name + NM_DELIVER_KEPT)
 
     def fixed(state: str, line: str) -> Step:
         return Step(DELIVERY_STEP, line, check=lambda: (state, line))
@@ -1324,6 +1445,12 @@ def delivery_step(env: Mapping[str, str], profile: Step) -> Step:
                else f"master.cf has no {INSERT_SERVICE}/unix service")
         return fixed(DONE, f"not an insert host ({why}): no wrapper is installed; setup never "
                      "switches a host to index at delivery")
+    split = None if env.get(NM_DELIVER_DIR_VAR) else _operator.home_split(env)
+    if split is not None:
+        home, account = split
+        return fixed(BLOCKED, f"{target} is what postfix runs for every mail on this host, and "
+                     f"$HOME is {home}, not the account's home {account}: a split home writes "
+                     f"it only where ${NM_DELIVER_DIR_VAR} names the folder. It is left as it is")
     prog, user = service_argv(line)
     runs = f"{INSERT_SERVICE}/unix runs {prog or '(no argv=)'}"
     try:
@@ -1414,8 +1541,11 @@ def delivery_step(env: Mapping[str, str], profile: Step) -> Step:
     if os.access(target_dir, os.W_OK):
         def apply() -> str:
             safe()
+            if current is not None:         # an undo is one copy back
+                _write_file(kept, current, 0o755)
             _write_file(target, body, 0o755)
-            return f"installed {target}, {baked}"
+            return (f"installed {target}, {baked}"
+                    + (f"; the one before is {kept}" if current is not None else ""))
         return Step(DELIVERY_STEP, todo, check=guarded(TODO, todo), apply=apply)
     staged = staged_nm_deliver(env)
     what = f"{todo}. Setup writes {staged} first, then this line installs it"
@@ -1427,7 +1557,7 @@ def delivery_step(env: Mapping[str, str], profile: Step) -> Step:
         _write_file(staged, body, 0o644)
         return f"wrote {staged}"
     return Step(DELIVERY_STEP, what, privileged=True, check=guarded(TODO, what), apply=stage,
-                argv=(INSTALL, "-m", "0755", str(staged), str(target)))
+                argv=(INSTALL, "-b", "-m", "0755", str(staged), str(target)))
 
 
 #: Setup builds the empty index once (`notmuch-index`) and schedules
@@ -1471,9 +1601,11 @@ def carrier_steps(env: Mapping[str, str]) -> list[Step]:
 
 
 def plan(env: Mapping[str, str], boxes: Sequence[str], *, write_maps: bool = False,
-         pull: bool = False) -> tuple[list[Step], list[str]]:
+         pull: bool = False, inside: str | None = None) -> tuple[list[Step], list[str]]:
     """Every step, in order, and the notes. Raises PlanRefused before any step
-    is read or applied. Only PULL reads the pull config."""
+    is read or applied. Only PULL reads the pull config. INSIDE names the box
+    every one of BOXES is made in (`inside_step`); the operator's box is
+    made flat as always."""
     carrier = settings(env).carrier
     if carrier.kind == "refused":
         raise PlanRefused(carrier.why)
@@ -1481,6 +1613,9 @@ def plan(env: Mapping[str, str], boxes: Sequence[str], *, write_maps: bool = Fal
         problem = box_name_problem(name)
         if problem:
             raise PlanRefused(f"--box {name!r}: {problem}")
+    if inside is not None and not boxes:
+        raise PlanRefused(f"{INSIDE} {inside!r} names where a box is made, and no --box "
+                          f"names one: `{COMMAND} --box NAME {INSIDE} BOX`")
     job = pull_job(env) if pull else None
     from . import _operator
     refused = _operator.split_root_refusal(env)
@@ -1497,9 +1632,29 @@ def plan(env: Mapping[str, str], boxes: Sequence[str], *, write_maps: bool = Fal
         steps.append(Step(f"box:{op}", why, check=lambda: (BLOCKED, why)))
     else:
         names.append(op)
-    names += [n for n in dict.fromkeys(boxes) if n not in names]
     made: list[str] = []
-    made_steps = [box_step(agents, name, made) for name in names]
+    if inside is None:
+        names += [n for n in dict.fromkeys(boxes) if n not in names]
+        made_steps = [box_step(agents, name, made) for name in names]
+    else:
+        parent, parent_name = inside_parent(agents, inside, env)
+        wanted = list(dict.fromkeys(boxes))
+        for name in wanted:
+            if name in _MAILDIR_LEAVES:
+                raise PlanRefused(f"--box {name!r} {INSIDE} {inside!r}: {name}/ is a "
+                                  "maildir's own folder, never a box")
+            if name in names:
+                raise PlanRefused(f"--box {name!r} {INSIDE} {inside!r}: {name!r} is the "
+                                  f"operator's box ({op_why}), which setup makes flat; two "
+                                  "rows on one key, and postfix keeps only the first")
+            others = same_key(agents, name, parent / name)
+            if others:
+                raise PlanRefused(
+                    f"--box {name!r} {INSIDE} {inside!r}: the map already keys {name!r} on "
+                    f"{', '.join(str(o) for o in others)}; two rows on one key, and postfix "
+                    "keeps only the first: pick another name")
+        made_steps = [box_step(agents, name, made) for name in names]
+        made_steps += [inside_step(parent, parent_name, name, made) for name in wanted]
     steps += made_steps
     steps.append(regen_step(agents, env, made_steps, made, write_maps=write_maps))
     profile = profile_step(agents.parent, env)
@@ -1514,6 +1669,8 @@ def plan(env: Mapping[str, str], boxes: Sequence[str], *, write_maps: bool = Fal
 
 #: The opt-in that adds the pull step.
 PULL = "--pull"
+#: The flag that names the box every `--box` of the call is made inside.
+INSIDE = "--inside"
 
 
 def pull_job(env: Mapping[str, str]) -> "_pull_agent.Job":
@@ -1588,6 +1745,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument(WRITE_MAPS, dest="write_maps", action="store_true")
     ap.add_argument(PULL, dest="pull", action="store_true")
+    ap.add_argument(INSIDE, dest="inside", metavar="BOX")
     return ap
 
 
@@ -1608,7 +1766,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     from . import _operator
     _operator.say_split(env, err)
     try:
-        steps, notes = plan(env, args.box, write_maps=args.write_maps, pull=args.pull)
+        steps, notes = plan(env, args.box, write_maps=args.write_maps, pull=args.pull,
+                            inside=args.inside)
     except PlanRefused as exc:
         print(f"{COMMAND}: REFUSED - {exc}. Nothing was applied.", file=err)
         return EX_USAGE

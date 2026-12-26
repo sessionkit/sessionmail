@@ -8,6 +8,7 @@ so it runs from a shell. The kit's installer calls it by its argv.
 ```sh
 message setup --dry-run
 message setup --box NAME
+message setup --box NAME --inside BOX
 message setup --write-maps
 message setup --pull
 ```
@@ -15,6 +16,8 @@ message setup --pull
 - `--dry-run` prints the plan and changes nothing.
 - `--box NAME` applies it, making box `NAME` too. Give `--box` again for
   each further box.
+- `--inside BOX` makes each `--box` of the call in `BOX`'s folder: [a box
+  inside a box][box-inside].
 - `--write-maps`, on a postfix host with no maps, writes them.
 - `--pull` also installs the mail puller's LaunchAgent.
 
@@ -40,6 +43,33 @@ message setup --pull
   order, each with its state and why. A step that waits on another names
   it. The block ends with the line to run next. A box it did not make is
   in the block, with why.
+
+## A box inside a box
+
+`message setup --box NAME --inside BOX` makes `NAME` as a maildir in
+`BOX`'s own folder, with a file `.box` beside its `new/`, `cur/` and `tmp/`.
+The box travels with its parent: one search under the parent's folder
+reaches it, and moving the parent moves it.
+
+- **It is addressed by its own name**, `NAME@host`, never
+  `BOX/NAME`: the map generator writes its row as it writes any box's,
+  and a subscription names it `NAME`. `message box list` shows it as
+  `inside  BOX/NAME`.
+- **Reading it:** `message path BOX/NAME` prints its folder on any host.
+  The bare `message path NAME` does too once postfix's map holds its row,
+  as for a project's box; under the file drop, name it `BOX/NAME`.
+- **`BOX` is a seat's box or a project's** (`STORE/PROJECT`), and it is
+  there already. One level only: a box inside a box holds none.
+- **The `.box` file is the mark.** A folder in a box that lacks it, or
+  lacks any of `new/`, `cur/` and `tmp/`, is not a box and gets no mail.
+  Its two lines, `name:` and `inside:`, are for a reader.
+- **The plan is refused**, exit 2, nothing written, when `BOX` is no box,
+  is a session's box, a store folder or itself inside a box; when `NAME`
+  is `new`, `cur` or `tmp`; or when another folder already answers to
+  `NAME` (a flat box, a project, another box inside a box). Two rows on
+  one key would leave one of the two without mail.
+- The operator's box is still made flat. The maps are rebuilt once, as
+  for any box made.
 
 ## What it does
 
@@ -129,8 +159,12 @@ message setup --pull
   printed first with its exact `sudo` line, and run only at a terminal;
   setup writes the copy it installs under
   `~/.sessionkit/mail/settings/postfix/` first. Run setup as the
-  service's `user=`: under another user the step is `BLOCKED`. It is
-  `BLOCKED` too while the profile's file is not there and the profile
+  service's `user=`: under another user the step is `BLOCKED`. With
+  `$HOME` at a folder that is not your account's home, a trial's say, it
+  is `BLOCKED` as well, since every delivery on the host would then use
+  the trial's config; `SESSIONMAIL_NM_DELIVER_DIR` names another folder
+  to install into. A copy it writes over is kept as `nm-deliver.old`. It
+  is `BLOCKED` too while the profile's file is not there and the profile
   step will not write it (a notmuch database already in the mail root):
   a wrapper baking in a missing file would defer every delivery, so the
   copy the service runs is left as it is. If the installed copy already
@@ -190,6 +224,7 @@ message setup --pull
 - It does not install the puller unless you pass `--pull`, and it never
   boots out a puller job it did not write.
 
+[box-inside]: #a-box-inside-a-box
 [file-drop]: file-drop.md
 [index-at-delivery]: postfix-configuration.md#index-at-delivery-opt-in
 [notmuch]: notmuch.md

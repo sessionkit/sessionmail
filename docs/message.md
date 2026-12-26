@@ -36,7 +36,7 @@ Each verb's `--help` is the full page: every flag, and its exit codes.
 | `tree` | A thread's subjects as a tree. Superseded messages are hidden. |
 | `read` | Open one or more messages, headers and body, and mark each read. `--peek` does not mark. |
 | `mark` | Record your private `seen`, `read` or `done` on messages. Never wakes anyone. |
-| `path` | Print the maildir a box name resolves to, and nothing else. The older name for `box path`. |
+| `path` | Print the maildir a box name resolves to, and nothing else. The older name for `box path`. A flag prints a place instead: `--root`, `--boxes`, `--generator`, `--notmuch-config`, and `--post-new`, the [post-new command][post-new-command]'s state folder. |
 | `verify` | Say who signed a message, and with `--trust` whether to trust them. |
 | `box` | The boxes on this host: `list`, `path`, `archive` and `unarchive`. |
 | `subscription` | Who else gets a box's mail: `add`, `remove` and `list`. |
@@ -119,3 +119,4 @@ message read claude "$id"
 [message-address]: message-address.md
 [message-setup]: message-setup.md
 [verify-json-verdict]: verify-json-verdict.md
+[post-new-command]: post-new-command.md

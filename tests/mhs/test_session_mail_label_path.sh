@@ -113,7 +113,7 @@ pass=0; fail=0
 ok(){ echo "  ok  $1"; pass=$((pass+1)); }
 no(){ echo "FAIL  $1"; fail=$((fail+1)); }
 
-T="$(mktemp -d)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/mhs-label-path.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 BIN="$T/bin"; mkdir -p "$BIN"
 

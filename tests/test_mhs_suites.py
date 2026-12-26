@@ -93,3 +93,15 @@ def test_every_suite_starts_a_python_script_on_the_package_interpreter():
             if re.search(r"(?<![\w{:-])python3\s+-\s", line) and any(s in line for s in PY_SCRIPTS):
                 bad.append(f"{name}:{n}: {code}")
     assert not bad, "a suite starts a bundled Python script on PATH's python3:\n" + "\n".join(bad)
+
+
+def test_no_suite_calls_a_bare_mktemp():
+    """BSD mktemp with no template ignores TMPDIR; name one with XXXXXX."""
+    bad = []
+    for sh in sorted((Path(__file__).parent / "mhs").glob("*.sh")):
+        for n, line in enumerate(sh.read_text().splitlines(), 1):
+            code = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
+            for m in re.finditer(r"(?<![\w-])mktemp\b([^)`;|&]*)", code):
+                if "XXXXXX" not in m.group(1):
+                    bad.append(f"{sh.name}:{n}: {line.strip()}")
+    assert not bad, "bare mktemp:\n" + "\n".join(bad)

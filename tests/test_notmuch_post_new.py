@@ -364,6 +364,33 @@ def test_a_display_name_or_case_difference_still_matches(db, target_from, carrie
     assert "supersedes-refused" not in db.tags(new)
 
 
+@pytest.mark.parametrize("target_from,carrier_from", [
+    ("alpha@example.net", "alpha+1a2b3c4d@example.net"),
+    ("alpha+1a2b3c4d@example.net", "alpha+deadbeef@example.net"),
+])
+def test_a_session_tag_is_read_as_its_seat(db, target_from, carrier_from):
+    """Identity v2: a `+` and 8 lower-case hex before the `@` is a session's
+    short id, so the From is read as its seat: another session of the same
+    seat may supersede."""
+    old, new = cross(db, carrier_from=carrier_from, target_from=target_from)
+    assert "superseded" in db.tags(old)
+    assert "supersedes-applied" in db.tags(new)
+    assert "supersedes-refused" not in db.tags(new)
+
+
+@pytest.mark.parametrize("target_from,carrier_from", [
+    ("alpha@example.net", "alpha+repro-oracle@example.net"),
+    ("alpha@example.net", "beta+1a2b3c4d@example.net"),
+])
+def test_an_extension_or_another_seats_tag_is_still_refused(db, target_from, carrier_from):
+    """A `+repro-oracle` extension is not a session tag and stays; another
+    seat's tagged From is another seat."""
+    old, new = cross(db, carrier_from=carrier_from, target_from=target_from)
+    assert "superseded" not in db.tags(old)
+    assert "supersedes-refused" in db.tags(new)
+    assert "supersedes-applied" not in db.tags(new)
+
+
 @pytest.mark.parametrize("carrier_from", [None, "", "undisclosed-recipients:;",
                                           f"<{ALICE}>, <{BOB}>"])
 def test_a_carrier_with_no_single_from_is_refused(db, carrier_from):
@@ -1355,6 +1382,93 @@ def test_the_lock_is_taken_in_the_chosen_folder(seam, tmp_path, case):
     gate.touch()
     db.quiet()
     assert len(rec.starts()) == 2, rec.lines()
+
+
+# ── message path --post-new: the folder the runner locks ──
+#
+# A hand run of the seam's command (atomnote's rebuild) must take the
+# runner's lock, and must ask sessionmail for the folder, never work it out
+# (Wren's ask, 18 Nov 2026: "the printed path is the folder the hook's
+# runner locks, on a host with the old folder and on one without").
+
+
+def _asked(home: Path, *flags: str, verb: tuple[str, ...] = ("path",), **env: str):
+    """`message path --post-new FLAGS` with HOME, and ENV on top."""
+    from click.testing import CliRunner
+    from sessionmail.message import cli
+    return CliRunner().invoke(cli, [*verb, "--post-new", *flags], env={"HOME": str(home), **env})
+
+
+@pytest.mark.parametrize("case", ["old", "neither", "new", "stranded", "old-links-new"])
+def test_path_post_new_prints_the_folder_the_runner_locks(seam, tmp_path, case):
+    """The hook itself is the measure: while its run is held open, the
+    kernel lock on `lock` in the PRINTED folder is taken, and after the run
+    it is free again. Asked before the hook has ever run, too: on a host
+    with neither folder the answer is where the hook then makes it."""
+    rec, gate = gated(tmp_path)
+    seam.recorders.append(rec)
+    db = seam()
+    _lay_post_new(db.home, case)
+    before = _asked(db.home)
+    assert before.exit_code == 0 and before.stdout.count("\n") == 1, before.output
+    printed = Path(before.stdout.rstrip("\n"))
+    assert printed.is_dir() == (case != "neither"), "the fresh default is not there yet"
+    db.state = printed
+    db.set_command(rec.path)
+    db.deliver("alpha", f"p-{case}@example.invalid")
+    db.new()
+    wait_for(lambda: len(rec.starts()) == 1, "run 1 started")
+    assert _asked(db.home).stdout == before.stdout, "the answer moved once the hook ran"
+    with open(printed / "lock", "a") as f:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    gate.touch()
+    db.quiet()
+    with open(printed / "lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)     # free: a hand run may take it
+
+
+@pytest.mark.parametrize("case", sorted(PN_CASES))
+def test_path_post_new_is_home_pinned_and_writes_nothing(tmp_path, case):
+    """Per case: the folder of the hook's own table, on stdout alone, exit
+    0; neither SESSIONMAIL_HOME nor TMPDIR moves it; nothing is made."""
+    home, elsewhere, tmpdir = tmp_path / "home", tmp_path / "elsewhere", tmp_path / "tmpdir"
+    home.mkdir()
+    tmpdir.mkdir()
+    _lay_post_new(home, case)
+    before = (_snapshot(home), _names(home))
+    plain = _asked(home)
+    moved = _asked(home, SESSIONMAIL_HOME=str(elsewhere), TMPDIR=str(tmpdir))
+    alias = _asked(home, verb=("box", "path"))
+    for r in (plain, moved, alias):
+        assert r.exit_code == 0 and r.output == f"{home / PN_CASES[case]}\n", r.output
+    assert (_snapshot(home), _names(home)) == before, "asking wrote something"
+    assert not elsewhere.exists() and list(tmpdir.iterdir()) == []
+
+
+@pytest.mark.parametrize("case, says", [
+    ("old", "--post-new: the post-new hook's state folder, old\n"),
+    ("new", "--post-new: the post-new hook's state folder, new\n"),
+    ("old-links-new", "--post-new: the post-new hook's state folder, new\n"),
+    ("neither", "--post-new: the post-new hook's state folder, fresh-new: no folder there yet, "
+                "the hook makes it at its first run\n"),
+    ("stranded", "--post-new: the post-new hook's state folder, old; STRANDED: {new} holds files "
+                 "too, never read\n"),
+])
+def test_path_post_new_why_says_which_folder_on_stderr(tmp_path, case, says):
+    home = tmp_path / "home"
+    home.mkdir()
+    _lay_post_new(home, case)
+    r = _asked(home, "--why")
+    assert r.exit_code == 0 and r.stdout == f"{home / PN_CASES[case]}\n"
+    assert r.stderr == says.format(new=home / PN_NEW)
+
+
+def test_path_post_new_takes_no_box_and_no_second_place(tmp_path):
+    r = _asked(tmp_path, "alpha")
+    assert r.exit_code == 2 and "--post-new takes no BOX" in r.output, r.output
+    r = _asked(tmp_path, "--root")
+    assert r.exit_code == 2 and "one place at a time" in r.output, r.output
 
 
 #: sessionmail origin/master when the readers learned the state folder: on

@@ -39,6 +39,12 @@
       "type": "boolean",
       "x-env": "SESSIONMAIL_PAGER_REQUIRED"
     },
+    "linger": {
+      "description": "How long a seat goes on being woken by lines with no name after it is named or speaks, in whole seconds; 0 turns it off; the default is the template's (settings.template.json); read at every layer (host, seat, session), the most specific wins; no variable sets it.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3600
+    },
     "capture": {
       "description": "Whether the full text of each injection is captured beside its size row. When true, every string the pager and its hooks put into the agent's context is written to <session-dir>/log/mail/capture/<seq>.txt (dir 0700, files 0600, a .gitignore of *), named by its row's seq in pager.jsonl, until capture/ holds 64 MB for the session. Missing means off: the rows (sizes and Message-IDs, never text) are always written; the text only when this is on. Read at every layer (host, seat, session; the most specific wins); SESSIONMAIL_CAPTURE (on/1/yes/true or off/0/no/false) wins over every layer, both ways.",
       "type": "boolean",
@@ -135,6 +141,12 @@
           "type": "string",
           "minLength": 1,
           "x-env": "SESSIONMAIL_ORIGIN"
+        },
+        "from_domain": {
+          "description": "The domain the postfix path qualifies a bare From and the envelope sender with, before the signature (default: none, so postfix's myorigin does it in transit). For a second account on one machine, such as a realm. SESSIONMAIL_FROM_DOMAIN, when set and non-empty, wins over every layer.",
+          "type": "string",
+          "minLength": 1,
+          "x-env": "SESSIONMAIL_FROM_DOMAIN"
         }
       },
       "additionalProperties": false

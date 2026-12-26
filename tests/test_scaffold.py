@@ -258,11 +258,18 @@ def test_three_groups_and_twenty_one_verbs():
     Plus one (Sun 2030-12-08, SM-1012, OpenSpec change message-address): the
     HIDDEN verb `message address`, the From a send from this shell would
     carry - on no group page and no MCP tool, so `mcp` keeps line 20 of
-    `message --help`; so 51."""
+    `message --help`; so 51. Plus one: `pager hook error`, the hook on a
+    Bash call that ended in error, for the say that ends the turn; so 52.
+    Plus three: the noun `pager linger`, whether lines with no name wake
+    this session now (the read), and its verbs `close` and `out`, the step
+    back; so 55. `pager --help` drops its own `-h, --help` row (as
+    `message --help` does) so `mcp` keeps line 20."""
     groups = [label for label, argv, _ in PAGES if not argv]
     verbs = [label for label, argv, _ in PAGES if argv]
     assert len(groups) == 3, groups
-    assert len(verbs) == 51, verbs
+    assert len(verbs) == 55, verbs
+    assert {"pager linger", "pager linger close", "pager linger out"} <= set(verbs), verbs
+    assert "pager hook error" in verbs, verbs
     assert "message address" in verbs, verbs
     assert "pager settings hooks" in verbs, verbs
     assert "message setup" in verbs, verbs

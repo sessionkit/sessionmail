@@ -135,7 +135,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Literal
 
-from sessionmail import _headers, _operator, _outside, _parsers, _seat, _settings, _voice
+from sessionmail import _headers, _linger, _operator, _outside, _parsers, _seat, _settings, _voice
 
 Verb = Literal["start", "wake", "ride", "wake!", "carry", "carry!"]
 Action = Literal["start", "wake", "ride"]
@@ -158,7 +158,7 @@ BREAKTHROUGHS: frozenset[str] = frozenset({BREAKTHROUGH, CARRY_BREAKTHROUGH})
 #: The condition names D2 gives a meaning of their own, and the three that
 #: read the parsed facts (A1, A5, P-5). Any other name
 #: is a header, read by name.
-NAMED_KINDS = frozenset({"to", "from", "subject", "priority", "call", "draft"})
+NAMED_KINDS = frozenset({"to", "from", "subject", "priority", "call", "draft", "linger"})
 
 #: The variables a glob may be (the WHOLE glob): `$me` (D2), `$operator`
 #: (A3: who the operator is, from config) and `$urgent` (A2's list).
@@ -445,10 +445,12 @@ def _condition(token: str, aliases: frozenset[str] = frozenset()) -> Condition:
             if m.group(1) in VARIABLES or m.group(1) in aliases:
                 raise _Bad(f"${m.group(1)} must be the whole glob, not part of {glob!r}")
     name = name.lower()
-    if name in ("priority", "draft") and whole:   # a built-in or this host's alias
+    if name in ("priority", "draft", "linger") and whole:   # a built-in or this host's alias
         raise _Bad(f"{name}: takes a value, not a variable ({written!r})")
     if name == "priority" and not any(fnmatchcase(lv, _glob(glob)) for lv in LEVELS):
         raise _Bad(f"priority:{glob} matches no level (want one of: {', '.join(LEVELS)})")
+    if name == "linger" and not any(fnmatchcase(c, _glob(glob)) for c in _linger.CLASSES):
+        raise _Bad(f"linger:{glob} matches no class (want one of: {', '.join(_linger.CLASSES)})")
     if name == "draft" and glob.lower() not in DRAFT_VALUES:
         raise _Bad(f"draft:{glob} is not yes or no")
     return Condition(name, glob)
@@ -629,6 +631,9 @@ class Facts:
       other state a line keyed on `call:` does at most `carry` (`judge`).
       Defaulted to PLAIN, so a hand-built `Facts` with calls is clamped
       (fail closed); `from_message` sets it from `_voice.recognise`.
+    - `linger`: the timed voice turn's linger class (one of
+      `_linger.CLASSES`), or None for a mail that is no timed voice turn;
+      `from_message` and `from_bytes` leave it None. What `linger:` reads.
     """
 
     headers: Mapping[str, str] = field(default_factory=dict)
@@ -636,6 +641,7 @@ class Facts:
     calls: tuple[str, ...] = ()
     draft: bool = False
     voice: str = _voice.PLAIN
+    linger: str | None = None
 
     @classmethod
     def from_message(cls, msg: Message,
@@ -831,6 +837,10 @@ class Verdict:
     line: int | None
     at_once: bool = False
     carry: bool = False
+    # The voice turn's linger class (`_linger.CLASSES`) and its `Window.why`:
+    # set by the pager (`pager.linger_seam`), never by `judge`.
+    linger: str | None = None
+    linger_why: str = ""
 
 
 def _glob(text: str) -> str:
@@ -854,18 +864,33 @@ def _globs(cond: Condition, me: Me, settings: Settings | None) -> tuple[str, ...
     return (cond.glob,)
 
 
+_SESSION_TAG = re.compile(r"\+[0-9a-f]{8}(?=@|\Z)")
+
+
+def untag(address: str) -> str:
+    """ADDRESS read as its seat: a `+` and exactly 8 lower-case hex (a
+    session's short id) dropped from just before the `@`, or from the end
+    when there is no `@`. `alpha+1a2b3c4d@example.net` gives `alpha@example.net`;
+    `alpha+repro-oracle@example.net` and `alpha+1a2b3c4d5@example.net` stay as they are."""
+    return _SESSION_TAG.sub("", address, count=1)
+
+
 def _condition_matches(cond: Condition, facts: Facts, me: Me,
                        settings: Settings | None = None) -> bool:
     kind = cond.kind
     if kind == "priority":  # the PARSED level, never the raw header (A1)
         return fnmatchcase(facts.priority, _glob(cond.glob))
+    if kind == "linger":  # None (no timed voice turn) matches nothing
+        return facts.linger is not None and fnmatchcase(facts.linger, _glob(cond.glob))
     if kind == "draft":
         return facts.draft is (cond.glob.lower() == "yes")
     if kind == "to":
         values: tuple[str, ...] = facts.recipients()
     elif kind == "from":
         sender = facts.sender()
-        values = (sender,) if sender is not None else ()
+        # tried whole, then read as its seat (the session tag dropped)
+        values = () if sender is None else (
+            (sender,) if untag(sender) == sender else (sender, untag(sender)))
     elif kind == "call":  # each ENTRY of the calls feed (A5)
         values = facts.calls
     else:  # `subject` is a header too: the decoded Subject
@@ -1103,6 +1128,14 @@ def judge(facts: Facts, layers: Sequence[Layer], me: Me,
 #:   *when a Priority rule and a
 #:   call rule both match a voice turn, the CALL rule wins*. So a
 #:   non-urgent turn that calls me wakes, and one that calls nobody rides.
+#: - `ride linger:standby`, the `carry linger:` lines, `ride linger:*`: the
+#:   linger class of a timed voice turn. A standby rides, above the call
+#:   lines, even when it calls me. Below the call lines, an open, answer or
+#:   continue turn carries, and every other class rides (`ride linger:*`),
+#:   above `wake to:$me`: a call's line that is not for the seat rides,
+#:   though it is mailed To it. A mail with no class meets none of them.
+#:   The linger lines are plain `carry`, so a focus sleep's `ride *` beats
+#:   them and a seat's own rules beat them, as they beat every built-in line.
 #: - `ride priority:non-urgent`: non-urgent rides, never wakes (N2); above
 #:   `wake to:$me`, so a DIRECT non-urgent mail rides too.
 #: - `carry priority:urgent from:$urgent`: an urgent wakes only From the
@@ -1117,8 +1150,13 @@ def judge(facts: Facts, layers: Sequence[Layer], me: Me,
 #: what a verdict, `pager why` and the banner show.
 BUILT_IN_TEXT = """\
 carry! from:$operator
+ride linger:standby
 carry call:$me
 carry call:everyone
+carry linger:open
+carry linger:answer
+carry linger:continue
+ride linger:*
 ride priority:non-urgent
 carry priority:urgent from:$urgent
 wake to:$me

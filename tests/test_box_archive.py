@@ -171,6 +171,14 @@ def world(tmp_path, monkeypatch) -> World:
     wrap = bin_dir / "vmailbox-gen-wrap"
     wrap.write_text(WRAPPER)
     wrap.chmod(0o755)
+    # The generator's `ps -axo pid=,lstart=` answers from here: one row, pid 1,
+    # which no sidecar names (an empty table is refused). What the host's ps
+    # gives these sidecars too: no procStart of 2030 matches a real start. A
+    # worker's fence refuses the real ps, which failed every regen.
+    ps = bin_dir / "ps"
+    ps.write_text("#!/bin/sh\necho '    1 Thu Jan  1 00:00:00 2026'\n")
+    ps.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     with as_file(files("sessionmail").joinpath("postfix/vmailbox-gen")) as real:
         monkeypatch.setenv("REAL_GEN", str(real))
     monkeypatch.setenv("WRAP_MAPS", str(maps))

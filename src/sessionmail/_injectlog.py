@@ -110,6 +110,9 @@ class Ride:
     held: int = 0
     past_budget: int = 0
     capped: str | None = None
+    #: False when the scoop could not read the queue: it cannot say it gave
+    #: nothing. Not logged; the say that ends the turn reads it.
+    looked: bool = True
 
     def cap(self, bit: str) -> None:
         """Record cap BIT, keeping the most binding of those that applied."""

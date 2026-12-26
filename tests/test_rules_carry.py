@@ -251,15 +251,20 @@ def test_a_carry_star_line_is_no_longer_skipped():
 def test_the_built_in_lines_carry_the_vouched_for_senders():
     assert [r.text for r in built_in().rules] == [
         "carry! from:$operator",
+        "ride linger:standby",
         "carry call:$me",
         "carry call:everyone",
+        "carry linger:open",
+        "carry linger:answer",
+        "carry linger:continue",
+        "ride linger:*",
         "ride priority:non-urgent",
         "carry priority:urgent from:$urgent",
         "wake to:$me",
         "ride *",
     ]
     got, errors = parse(BUILT_IN_TEXT, "built-in")
-    assert errors == () and len(got) == 7
+    assert errors == () and len(got) == 12
 
 
 def test_judys_mail_carries_whatever_its_level():

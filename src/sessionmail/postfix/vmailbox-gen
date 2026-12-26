@@ -62,6 +62,31 @@
 # The marker is PROVISIONAL — it fences the project tier; it
 # asserts nothing about a store BOX.
 #
+# A BOX INSIDE A BOX (inside-v1). A folder DIRECTLY inside a flat box, or
+# inside a store's project box, that holds the mark file `.box` AND the whole
+# new/cur/tmp triad is a box of its own, keyed by its own name, one folder
+# deeper than its parent:
+#
+#     <name>@<host>   stores/<parent>/<name>/
+#     <name>@<fqdn>   stores/<store>/<project>/<name>/
+#
+# One level only: nothing is looked for inside such a box, inside a store
+# folder itself (its folders are projects), or inside a folder shaped like a
+# session id. `message setup --box NAME --inside BOX` makes one and refuses a
+# NAME another folder is keyed on. Mark over inference, as for a store: a box
+# that happens to hold a maildir is never re-read. No mark anywhere, and the
+# map is the flat and nested rows, byte for byte.
+#
+# A STORE BY ITS NAME. A store's folder (`store.eml`, its `Name:` header; else
+# the pin `.store-pin`, its `name:` line, until the pins go) is
+# also keyed NAME@host and NAME@fqdn, and NAME@REALM for the realm atom gives
+# it. Rows the folder walk writes are never replaced. The realm rows cost one
+# `atom store list` a writing run, cut at $SESSIONMAIL_ATOM_TIMEOUT seconds
+# (default 5); atom is $SESSIONMAIL_ATOM, else ~/.local/bin/atom, else PATH.
+# The last good realm rows are kept beside the map (vmailbox.realm) and serve
+# when atom cannot answer. A print reads them, and asks atom only while none
+# are kept for its tree; the alias map asks for none.
+#
 #   vmailbox-gen [--host NAME] [--root DIR] [--out FILE] [--print] [--no-postmap]
 #                [--print-valias] [--no-valias] [--valias-only] [--valias-static FILE]
 #                [--no-fqdn] [--capabilities] [-h]
@@ -162,9 +187,13 @@
 #     WHOSE BOX EXISTS under agents/ (a session that never armed has no box, and
 #     an alias into a non-box would bounce the whole copy). LIVE is read from
 #     Claude Code's own per-session sidecars, `$SESSION_SIDECAR_DIR` else
-#     `~/.claude/sessions/<pid>.json` (pid, sessionId, agent, procStart), under
+#     `~/.claude/sessions/<pid>.json` (pid, sessionId, agent, procStart), and a
+#     pi seat's, `$SESSION_PI_SIDECAR_DIR` else
+#     `~/.session/state/pi-sidecars/<pid>.json` (the same shape; that folder
+#     may be absent), under
 #     the one rule `session list` used: the pid is running AND its start time
 #     is the sidecar's procStart within 2 s (a reused pid is not the session).
+#     procStart is a date on macOS and clock ticks since boot on Linux.
 #     The seat is the sidecar's `agent`; a session without one gets no line.
 #     This once ran `session list --json`, which reads the same
 #     files; the session package is being retired,
@@ -383,9 +412,12 @@ tools_settings() {
 }
 state_leaf seats;    SEATS_LEAF="$STATE_LEAF"      # seats/<seat>/subscriptions/
 state_leaf sessions; SESSIONS_LEAF="$STATE_LEAF"   # sessions/<sid>/{address,subscriptions/}
-# Claude Code's per-session sidecars (<pid>.json) - where LIVE comes from. The
-# same override name `session list` and sessiontools read.
+# Claude Code's per-session sidecars (<pid>.json) - where LIVE comes from, and
+# beside them a pi seat's, in the same shape (PI_SIDECAR_DIR; it may be absent).
+# The same override names `session list` and sessiontools read.
 SIDECAR_DIR="${SESSION_SIDECAR_DIR:-$HOME/.claude/sessions}"
+PI_SIDECAR_DIR="${SESSION_PI_SIDECAR_DIR:-$HOME/.session/state/pi-sidecars}"
+PROC_STAT=/proc/stat   # Linux's boot time is its `btime` line
 # The STORE DIRECTORY marker (nested-v1). Its name is shared with
 # `taskmaster.core.mailbox.STORE_MARKER`, which is what WRITES it; this generator
 # only ever READS it. Marker over inference — see the nested-layout note above.
@@ -445,7 +477,7 @@ while [ $# -gt 0 ]; do
                     *)        die "--tools-leaf reads seats or sessions, not '$2'" ;;
                   esac
                   exit 0 ;;
-    --capabilities) printf 'nested-v1\nvalias-v1\nstore-box-v1\nplus-v1\nno-fqdn-v1\n'; exit 0 ;;
+    --capabilities) printf 'nested-v1\nvalias-v1\nstore-box-v1\nplus-v1\nno-fqdn-v1\ninside-v1\n'; exit 0 ;;
     -h|--help)    sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^#//; s/^ //'; exit 0 ;;
     *)            die "unknown argument: $1 (try --help)" ;;
   esac
@@ -502,7 +534,226 @@ STATE_DIR="$(dirname "$VMAILBOX")"
 # The alias map lives BESIDE the mailbox map, whatever --out said: one map dir, one
 # root line names it (A06), and a test that redirects one redirects both.
 VALIAS="$STATE_DIR/valias"
+# The last good realm rows (A STORE BY ITS NAME, below), beside the map.
+REALM_KEPT="$STATE_DIR/vmailbox.realm"
 [ -n "$VALIAS_STATIC" ] || VALIAS_STATIC="$MAIL_ROOT/.postfix/valias.static"
+
+# ── A STORE BY ITS NAME ──
+#
+# HOST ROWS FROM THE NAME. atomnote writes `store.eml` in a store's folder: a
+# mail file whose headers (to the first empty line) hold `Name: NAME`. That
+# wins. The fallback is the pin, `.store-pin`, `key: value` lines (atomnote's
+# tests/test_atom_pin.py holds the `name:` line), until slice S2c removes pins.
+# The walk reads the name with builtins only, no fork, and the awk gives
+# NAME@host and NAME@fqdn to that folder, on a key no folder holds. They cost
+# no call, so every generate has them: the alias run sees the same host rows
+# the mailbox map has.
+#
+# THE FOLDER ROWS ARE PRINTED AS THEY ALWAYS WERE, every one, two folders on
+# one key included (postfix takes the first in C order, and `two_boxes` in
+# _maildir.py reads by that rule). Only a store's row gives way: on a key that
+# a folder or an earlier store holds it is not printed, and stderr names both.
+# Two stores of one Name: the folder first in byte order has the key.
+#
+# REALM ROWS FROM ATOM: `generate realm` only, which is the mailbox map's own
+# print and its writing run. The alias run asks for none. One call a run, and
+# none when no folder holds a pin: `atom store list --dir BOXES --format tsv`,
+# stdout only. atom is SESSIONMAIL_ATOM, then ~/.local/bin/atom, then PATH,
+# run with its own folder first on PATH, since the wrapper runs `uv` beside
+# it. A row needs a plain address, and a folder under the boxes folder, with
+# no `..`, holding new, cur and tmp.
+#
+# THE CALL IS CUT at SESSIONMAIL_ATOM_TIMEOUT seconds (default 5: a writing
+# run holds the lock, and a waiter gives up after about 10 s). A cut is a
+# failed call, and so is a host with no perl to cut it with (THE CUT, below).
+#
+# THE LAST GOOD ROWS are kept in REALM_KEPT, beside the map. Its first line
+# names the boxes folder they were read for, and they serve that tree alone.
+# They are WRITTEN IN ONE PLACE: the writing run, under the lock, once the map
+# is in place ("kept HERE", below). No print mode writes them: only the
+# writing run sets REALM_WRITE and makes REALM_TMP, and the alias run's
+# generate never asks for realm rows at all.
+#   * A writing run asks atom. When atom is missing, fails or is cut, the kept
+#     rows serve, and stderr (the regen log) says why and names them.
+#   * A print run reads the kept rows and asks nothing, so a print costs what
+#     it did before. It asks atom, once, only while no rows are kept for this
+#     tree. The price: a store made since the last writing run shows in a
+#     print one box birth late.
+#   * A kept row counts only while its folder still holds a store.eml (or,
+#     failing that, a pin) of that Name.
+PIN=""
+PINS_SEEN=0
+REALM_WRITE=0                          # 1 in the writing run alone: ask atom, keep its answer
+REALM_TMP=""                           # the writing run's temp beside the map; empty in every other run
+REALM_ROWS=""; REALM_OUT=""; REALM_SAID=""; REALM_ROOT=""; REALM_N=0; REALM_NAMES=""
+REALM_LIMIT="${SESSIONMAIL_ATOM_TIMEOUT:-5}"
+case "$REALM_LIMIT" in ''|*[!0-9]*|0) REALM_LIMIT=5 ;; esac
+T=()
+pin_name() {   # DIR -> $PIN, the pin's name: line or empty; sets PINS_SEEN; no fork
+  PIN=""
+  [ -f "$1.store-pin" ] || return 0
+  PINS_SEEN=1
+  local k v
+  while IFS=: read -r k v || [ -n "$k" ]; do
+    if [ "$k" = name ]; then v="${v#"${v%%[![:space:]]*}"}"; PIN="${v%"${v##*[![:space:]]}"}"; return 0; fi
+  done < "$1.store-pin"
+}
+eml_name() {   # DIR -> $PIN, the Name: header of DIRstore.eml (headers only) or empty; sets PINS_SEEN; no fork
+  PIN=""
+  [ -f "$1store.eml" ] || return 0
+  PINS_SEEN=1
+  local line v
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [ -n "$line" ] || return 0                # the empty line ends the headers
+    case "$line" in
+      [Nn][Aa][Mm][Ee]:*)
+        v="${line#*:}"; v="${v#"${v%%[![:space:]]*}"}"; PIN="${v%"${v##*[![:space:]]}"}"; return 0 ;;
+    esac
+  done < "$1store.eml"
+}
+store_name() {   # DIR -> $PIN: store.eml's Name, else the pin's name; no fork
+  eml_name "$1"
+  [ -n "$PIN" ] || pin_name "$1"
+}
+atom_cmd() {   # -> the atom to run, or nothing
+  if [ -n "${SESSIONMAIL_ATOM:-}" ]; then printf '%s' "$SESSIONMAIL_ATOM"
+  elif [ -x "$HOME/.local/bin/atom" ]; then printf '%s' "$HOME/.local/bin/atom"
+  else command -v atom 2>/dev/null || true
+  fi
+}
+realm_ok() {   # FOLDER [NAME] -> 0 when FOLDER is a box under the boxes folder (and pinned as NAME)
+  local f="$1" d
+  case "$f" in "$BOXES_NAME"/*/) ;; *) return 1 ;; esac
+  case "/$f" in */../*|*/./*) return 1 ;; esac
+  d="$MAIL_ROOT/$f"
+  [ -d "${d}new" ] && [ -d "${d}cur" ] && [ -d "${d}tmp" ] || return 1
+  [ $# -lt 2 ] && return 0
+  store_name "$d"; [ "$PIN" = "$2" ]
+}
+tsv_split() {   # LINE -> the array T, split at EVERY tab: `read` with IFS=tab folds an empty field away
+  local rest="$1"
+  T=()
+  while :; do
+    case "$rest" in
+      *$'\t'*) T+=("${rest%%$'\t'*}"); rest="${rest#*$'\t'}" ;;
+      *) T+=("$rest"); return 0 ;;
+    esac
+  done
+}
+# THE CUT, in perl because every Mac has it (a host may have no `timeout` on
+# the map job's PATH). It runs atom in
+# a process group of its own and reads its two streams itself, so this script
+# holds a pipe to perl alone and nothing atom started can keep the run open.
+# At the alarm it ends the whole group. It answers on stdout: one line,
+# `RC<TAB>atom's last stderr line`, then atom's stdout as it came; RC is 124
+# for a cut. No file is made, so a print run stays a run that touches none.
+# shellcheck disable=SC2016
+REALM_PERL='
+use strict; use IO::Select;
+my $limit = shift;
+pipe(my $or, my $ow) or die "pipe: $!\n";
+pipe(my $er, my $ew) or die "pipe: $!\n";
+my $pid = fork; defined $pid or die "fork: $!\n";
+if (!$pid) {
+  close $or; close $er;
+  open(STDOUT, ">&", $ow) or die "dup: $!\n";
+  open(STDERR, ">&", $ew) or die "dup: $!\n";
+  setpgrp(0, 0);
+  exec @ARGV or do { print STDERR "exec $ARGV[0]: $!\n"; exit 127 };
+}
+close $ow; close $ew;
+$SIG{ALRM} = sub { kill "TERM", -$pid; print "124\t\n"; exit 0 };
+alarm $limit;
+my ($out, $err, $sel) = ("", "", IO::Select->new($or, $er));
+while ($sel->count) {
+  for my $fh ($sel->can_read) {
+    my $n = sysread($fh, my $buf, 65536);
+    if (!$n) { $sel->remove($fh); next }
+    if ($fh == $or) { $out .= $buf } else { $err .= $buf }
+  }
+}
+waitpid $pid, 0; alarm 0;
+my $rc = $? & 127 ? 128 + ($? & 127) : $? >> 8;
+my ($last) = grep { length } reverse split /\n/, $err;
+$last = "" unless defined $last; $last =~ tr/\t/ /;
+print "$rc\t$last\n$out";
+'
+# realm_ask -> REALM_OUT, atom's tsv, and 0; or 1 with REALM_SAID the reason, in one line.
+realm_ask() {
+  local atom perl dir="" ans head rc=""
+  REALM_OUT=""; REALM_SAID=""
+  atom="$(atom_cmd)"
+  if [ -z "$atom" ]; then REALM_SAID="no atom on this host"; return 1; fi
+  if [ -x /usr/bin/perl ]; then perl=/usr/bin/perl; else perl="$(command -v perl 2>/dev/null || true)"; fi
+  if [ -z "$perl" ]; then REALM_SAID="no perl to cut the call with"; return 1; fi
+  case "$atom" in */*) dir="${atom%/*}:" ;; esac
+  ans="$(PATH="$dir$PATH" "$perl" -e "$REALM_PERL" "$REALM_LIMIT" "$atom" store list --dir "$AGENTS_DIR" --format tsv 2>/dev/null </dev/null)" || true
+  head="${ans%%$'\n'*}"
+  case "$head" in *$'\t'*) rc="${head%%$'\t'*}"; head="${head#*$'\t'}" ;; *) head="" ;; esac
+  case "$ans" in *$'\n'*) REALM_OUT="${ans#*$'\n'}" ;; esac
+  if [ "$rc" = 124 ]; then REALM_SAID="cut at $REALM_LIMIT s"
+  elif [ -z "$rc" ]; then REALM_SAID="perl could not run the call"
+  elif [ "$rc" != 0 ]; then REALM_SAID="rc $rc${head:+: $head}"
+  elif [ "${REALM_OUT%%$'\n'*}" != $'name\trealm\taddress\tfolder' ]; then REALM_SAID="its answer has no tsv header${head:+: $head}"
+  else return 0
+  fi
+  REALM_OUT=""
+  return 1
+}
+# realm_kept -> REALM_ROWS, REALM_N and REALM_NAMES from the kept rows of THIS
+# tree, and 0; 1 when none are kept for it (no file, or another tree's).
+realm_kept() {
+  local line first=1
+  REALM_ROWS=""; REALM_N=0; REALM_NAMES=""
+  [ -r "$REALM_KEPT" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$first" -eq 1 ]; then
+      first=0
+      [ "$line" = "root"$'\t'"$REALM_ROOT" ] || return 1
+      continue
+    fi
+    tsv_split "$line"
+    [ "${#T[@]}" -eq 3 ] || continue
+    realm_ok "${T[2]}" "${T[0]}" || continue
+    REALM_ROWS+="realm"$'\t\t'"${T[1]}"$'\t'"${T[2]}"$'\n'
+    REALM_N=$((REALM_N + 1)); REALM_NAMES+=" ${T[0]}"
+  done < "$REALM_KEPT"
+  [ "$first" -eq 0 ]
+}
+# realm_load -> this run's `realm` records, on stdout for the awk. It runs in
+# generate's pipe, so it hands a writing run's fresh rows to the main shell in
+# REALM_TMP, the temp only the writing run makes. A run with REALM_WRITE 0, or
+# with no REALM_TMP, writes nothing at all.
+realm_load() {
+  local line n=0 rows="" fresh
+  REALM_ROWS=""
+  REALM_ROOT="$(CDPATH='' cd -P -- "$AGENTS_DIR" 2>/dev/null && pwd -P)" || REALM_ROOT="$AGENTS_DIR"
+  if [ "$REALM_WRITE" -eq 0 ] && realm_kept; then printf '%s' "$REALM_ROWS"; return 0; fi
+  if realm_ask; then
+    fresh="root"$'\t'"$REALM_ROOT"$'\n'
+    while IFS= read -r line || [ -n "$line" ]; do
+      n=$((n + 1))
+      if [ "$n" -eq 1 ]; then continue; fi          # the header
+      tsv_split "$line"
+      [ "${#T[@]}" -eq 4 ] && [ -n "${T[2]}" ] || continue
+      realm_ok "${T[3]}" || continue
+      rows+="realm"$'\t\t'"${T[2]}"$'\t'"${T[3]}"$'\n'
+      fresh+="${T[0]}"$'\t'"${T[2]}"$'\t'"${T[3]}"$'\n'
+    done <<< "$REALM_OUT"
+    printf '%s' "$rows"
+    if [ "$REALM_WRITE" -eq 1 ] && [ -n "$REALM_TMP" ]; then
+      printf '%s' "$fresh" > "$REALM_TMP" || printf 'vmailbox-gen: could not write the realm rows to %s\n' "$REALM_TMP" >&2
+    fi
+    return 0
+  fi
+  if realm_kept; then
+    printf '%s' "$REALM_ROWS"
+    printf 'vmailbox-gen: atom gave no realm rows (%s); kept %d from %s:%s\n' "$REALM_SAID" "$REALM_N" "$REALM_KEPT" "$REALM_NAMES" >&2
+  elif [ -n "$(atom_cmd)" ]; then               # no atom and nothing kept: a host with no realms, nothing to say
+    printf 'vmailbox-gen: atom gave no realm rows (%s) and none are kept for this tree in %s: no realm rows\n' "$REALM_SAID" "$REALM_KEPT" >&2
+  fi
+}
 
 # Fold to lowercase and keep ONLY [a-z0-9_.-] — matches postfix key folding and the
 # §5.7 sanitization rule. An entry that sanitizes to empty (or is a hidden dir) is
@@ -515,12 +766,32 @@ VALIAS="$STATE_DIR/valias"
 # single awk does the folding, the skip rules and the formatting. Same rules,
 # same order of tests, same `sort -u`; byte-identical output is the test.
 #
-# Record format handed to awk (tab-separated):  KIND \t STORE_RAW \t NAME_RAW
-#   KIND=flat   STORE_RAW=""       NAME_RAW=<box dir name>
-#   KIND=nested STORE_RAW=<store>  NAME_RAW=<project dir name>
-generate() {
+# Record format handed to awk (tab-separated):  KIND \t STORE_RAW \t NAME_RAW \t PIN_RAW
+#   KIND=flat   STORE_RAW=""       NAME_RAW=<box dir name>      PIN_RAW=<its pin's name:, or "">
+#   KIND=nested STORE_RAW=<store>  NAME_RAW=<project dir name>  PIN_RAW=<its pin's name:, or "">
+#   KIND=inside STORE_RAW=<parent: NAME or STORE/PROJECT>  NAME_RAW=<child dir>  PIN_RAW=<pin, or "">
+#   `realm`     \t "" \t ADDRESS \t FOLDER: a store's realm row (realm_load)
+#
+# inside_rows PARENT DIR: a box INSIDE a box (inside-v1) - a child folder of
+# DIR that holds `.box` and the whole triad. One level only. The walk never
+# calls it for a folder shaped like a session id (5,767 of 6,789 folders on
+# one laptop): that test is a `case` at the call, so such a box costs no
+# call and no glob. Every other box costs one glob of its own folder.
+inside_rows() {
+  local parent="$1" dir="$2" mark child cname
+  for mark in "$dir"*/.box; do
+    [ -f "$mark" ] || continue                # no inner box -> literal glob, skip
+    child="${mark%/.box}"; cname="${child##*/}"
+    case "$cname" in .*|new|cur|tmp) continue ;; esac
+    [ -d "$child/new" ] && [ -d "$child/cur" ] && [ -d "$child/tmp" ] || continue
+    if [ -f "$child/store.eml" ] || [ -f "$child/.store-pin" ]; then store_name "$child/"; else PIN=""; fi
+    printf 'inside\t%s\t%s\t%s\n' "$parent" "$cname" "$PIN"
+  done
+}
+walk() {
+  # The pin test is inline, one `-f` a box and no call: 6,900 boxes on one laptop.
   local dir name sub subname
-  [ -d "$AGENTS_DIR" ] || return 0
+  PINS_SEEN=0
   for dir in "$AGENTS_DIR"/*/; do
     [ -d "$dir" ] || continue                 # no boxes -> globs to literal, skip
     name="${dir%/}"; name="${name##*/}"       # basename, without a fork
@@ -532,23 +803,63 @@ generate() {
         subname="${sub%/}"; subname="${subname##*/}"
         case "$subname" in .*) continue ;; esac
         case "$subname" in new|cur|tmp) continue ;; esac   # S2-1: a store box's own maildir is never a project
-        printf 'nested\t%s\t%s\n' "$name" "$subname"
+        if [ -f "${sub}store.eml" ] || [ -f "$sub.store-pin" ]; then store_name "$sub"; else PIN=""; fi
+        printf 'nested\t%s\t%s\t%s\n' "$name" "$subname" "$PIN"
+        case "$subname" in ????????-????-????-????-????????????) ;; *) inside_rows "$name/$subname" "$sub" ;; esac
       done
       # LEVEL 1, NARROWED (S2-1: the store directory is a mailbox):
       # a marker dir carrying the WHOLE triad is ALSO a box - emit its own pair beside its
       # nested projects. Partial triad or none: no pair, <store>@host stays unrouted as before.
       if [ -d "${dir}new" ] && [ -d "${dir}cur" ] && [ -d "${dir}tmp" ]; then
-        printf 'flat\t\t%s\n' "$name"
+        if [ -f "${dir}store.eml" ] || [ -f "$dir.store-pin" ]; then store_name "$dir"; else PIN=""; fi
+        printf 'flat\t\t%s\t%s\n' "$name" "$PIN"
       fi
       continue
     fi
-    printf 'flat\t\t%s\n' "$name"
-  done | awk -F '\t' -v host="$HOST" -v fqdn="$FQDN" -v boxes="$BOXES_NAME" '
+    if [ -f "${dir}store.eml" ] || [ -f "$dir.store-pin" ]; then store_name "$dir"; else PIN=""; fi
+    printf 'flat\t\t%s\t%s\n' "$name" "$PIN"
+    case "$name" in ????????-????-????-????-????????????) ;; *) inside_rows "$name" "$dir" ;; esac
+  done
+}
+# generate [realm] -> the mailbox map's text. With `realm`, each store's realm
+# row too (the map's own print and its writing run); without, no atom is asked.
+# The walk streams into the awk, as it always did: nothing is held in between.
+generate() {
+  local want="${1:-}"
+  [ -d "$AGENTS_DIR" ] || return 0
+  {
+    walk
+    if [ "$want" = realm ] && [ "$PINS_SEEN" -eq 1 ]; then realm_load; fi
+  } | awk -F '\t' -v host="$HOST" -v fqdn="$FQDN" -v boxes="$BOXES_NAME" '
     function san(s) { s = tolower(s); gsub(/[^a-z0-9_.-]/, "", s); return s }
+    # A store by its Name: only on a key that no folder and no earlier store holds.
+    function store_row(key, path) {
+      if (key in owner) {
+        if (owner[key] != path) printf "vmailbox-gen: %s stays with %s; no row to %s for it\n", key, owner[key], path > "/dev/stderr"
+        return
+      }
+      owner[key] = path; printf "%s\t%s\n", key, path
+    }
+    $1 == "realm" {
+      key = tolower($3)
+      if (key !~ /^[a-z0-9_.-]+@[a-z0-9.-]+$/) {
+        printf "vmailbox-gen: no row for the store address %s: not a plain address\n", $3 > "/dev/stderr"
+        next
+      }
+      realm[++nr] = key "\t" $4; next
+    }
     {
-      kind = $1; store = san($2); name = san($3)
+      kind = $1; store = san($2); name = san($3); pin = san($4)
       if (name == "" || name == "." || name == "..") next      # sanitizes to nothing / traversal guard
-      if (kind == "nested") {
+      if (kind == "inside") {
+        np2 = split($2, seg, "/"); parent = ""
+        for (j = 1; j <= np2; j++) {
+          sj = san(seg[j]); if (sj == "" || sj == "." || sj == "..") { parent = ""; break }
+          parent = parent sj "/"
+        }
+        if (parent == "") next
+        path = boxes "/" parent name "/"
+      } else if (kind == "nested") {
         if (store == "" || store == "." || store == "..") next
         path = boxes "/" store "/" name "/"
       } else {
@@ -556,6 +867,31 @@ generate() {
       }
       printf "%s@%s\t%s\n", name, host, path
       if (fqdn != "") printf "%s@%s\t%s\n", name, fqdn, path   # --no-fqdn: short rows only
+      # owner only remembers the first folder on a key, for store_row: the two
+      # rows above are printed for every folder, as they always were.
+      if (!((name "@" host) in owner)) owner[name "@" host] = path
+      if (fqdn != "" && !((name "@" fqdn) in owner)) owner[name "@" fqdn] = path
+      if (pin != "" && pin != "." && pin != ".." && pin != name) pins[++np] = pin "\t" path
+    }
+    # After every folder row is known: the folder walk keys first and is never
+    # replaced (design v2 step 1). Host rows by the pin, then the realm rows.
+    # Two stores of one Name: the folder first in byte order has it, whatever
+    # order the walk met them in (a glob sorts by the caller locale).
+    END {
+      for (i = 1; i <= np; i++) {
+        split(pins[i], a, "\t")
+        if (!(a[1] in first) || a[2] < first[a[1]]) first[a[1]] = a[2]
+      }
+      for (i = 1; i <= np; i++) {
+        split(pins[i], a, "\t")
+        if (first[a[1]] != a[2]) {
+          printf "vmailbox-gen: two stores are named %s: %s has the name; no row to %s for it\n", a[1], first[a[1]], a[2] > "/dev/stderr"
+          continue
+        }
+        store_row(a[1] "@" host, a[2])
+        if (fqdn != "") store_row(a[1] "@" fqdn, a[2])
+      }
+      for (i = 1; i <= nr; i++) { split(realm[i], a, "\t"); store_row(a[1], a[2]) }
     }' | LC_ALL=C sort -u
 }
 
@@ -775,11 +1111,30 @@ sub_resolve() {
   names="$(mktemp "${TMPDIR:-/tmp}/valias-names.XXXXXX")"
   bad="$(mktemp "${TMPDIR:-/tmp}/valias-unresolved.XXXXXX")"
   dirs="$(mktemp "${TMPDIR:-/tmp}/valias-maildirs.XXXXXX")"
-  generate > "$names"
+  generate > "$names"                 # host rows only: the alias run asks atom for nothing
   # A MAILDIR, as box_via_map asks (`<path>/new`): generate() maps EVERY
   # directory under agents/, so a map row alone is not yet a box.
-  find "$AGENTS_DIR" -mindepth 2 -maxdepth 3 -name new -type d > "$dirs" 2>/dev/null || true
-  awk -F '\t' -v host="$HOST" -v root="$MAIL_ROOT/" -v out="$out" -v bad="$bad" '
+  # The find lists the folders two names down and opens none of them; each is
+  # then asked for a `new` of its own, by name. One find to depth 3 opened
+  # every flat box's cur/, new/ and tmp/ and read each message in them:
+  # 839,096 names on one host, 40 s with BSD find and 1.4 s with GNU find,
+  # so a birth under a PATH with no GNU find left its session deaf for half
+  # a minute.
+  find "$AGENTS_DIR" -mindepth 2 -maxdepth 2 -type d 2>/dev/null |
+    while IFS= read -r path; do
+      case "$path" in */new) printf '%s\n' "$path" ;; esac
+      if [ -d "$path/new" ] && [ ! -L "$path/new" ]; then printf '%s\n' "$path/new"; fi
+    done > "$dirs" || true
+  # A box inside a project sits one name deeper than this reads, and the
+  # depth is not raised (it would open every project's boxes): a row
+  # three names below the boxes folder can only be the walk's `inside` row,
+  # whose triad the walk has tested.
+  awk -F '\t' -v host="$HOST" -v root="$MAIL_ROOT/" -v boxes="$BOXES_NAME/" -v out="$out" -v bad="$bad" '
+    function inner(p,   r) {
+      if (substr(p, 1, length(boxes)) != boxes) return 0
+      r = substr(p, length(boxes) + 1)
+      return gsub("/", "/", r) == 3
+    }
     FILENAME == ARGV[1] {
       if (substr($0, 1, length(root)) == root) {
         r = substr($0, length(root) + 1); sub(/new$/, "", r); maildir[tolower(r)] = 1
@@ -788,7 +1143,7 @@ sub_resolve() {
     }
     FILENAME == ARGV[2] {
       suf = "@" host; k = $1
-      if (length(k) > length(suf) && substr(k, length(k) - length(suf) + 1) == suf && ($2 in maildir))
+      if (length(k) > length(suf) && substr(k, length(k) - length(suf) + 1) == suf && (($2 in maildir) || inner($2)))
         ok[substr(k, 1, length(k) - length(suf))] = 1
       next
     }
@@ -967,11 +1322,15 @@ valias_refuse() {
 }
 
 # live_sessions_json -> a JSON array on STDOUT, one {session_id, agent} per LIVE
-# Claude Code session, from the sidecars in $SIDECAR_DIR. LIVE is `session
+# Claude Code session, from the sidecars in $SIDECAR_DIR and, when it exists, $PI_SIDECAR_DIR. LIVE is `session
 # list`'s rule, kept whole: the sidecar's pid is running (it is in `ps`) AND
 # that process started within 2 s of the sidecar's procStart, so a pid the OS
-# has handed to something else is not the session. procStart is UTC ctime;
-# `ps` is asked in UTC so the two compare as the same kind of string. A
+# has handed to something else is not the session. procStart is UTC ctime on
+# macOS; `ps` is asked in UTC so the two compare as the same kind of string.
+# On Linux it is bare digits, clock ticks since boot (field 22 of
+# /proc/<pid>/stat): boot time + ticks / HZ is the second `ps` shows, the rule
+# `session list` has (sessiontools procs.parse_start). With no boot time to
+# add, such a session is not provably live. A
 # sidecar that will not parse (mid-write, or foreign) is skipped, as `session
 # list` skipped it. Returns non-zero only when it could not LOOK: no sidecar
 # directory, or `ps` failing - never for "nobody is live".
@@ -1001,27 +1360,32 @@ sidecar_read() {
 sidecar_parse() {
   jq -c 'select(type=="object")
          | {pid: (.pid | tostring), sid: (.sessionId // ""),
-            agent: (.agent // ""), start: (.procStart // "")}' "$1" 2>/dev/null
+            agent: (.agent // ""), start: (.procStart // "" | tostring)}' "$1" 2>/dev/null
 }
 live_sessions_json() {
-  local f ps_tab cars
+  local f ps_tab cars btime=""
   [ -d "$SIDECAR_DIR" ] || return 2
   ps_tab="$(LC_ALL=C TZ=UTC ps -axo pid=,lstart= 2>/dev/null)" || return 2
   [ -n "$ps_tab" ] || return 2
-  cars="$(for f in "$SIDECAR_DIR"/*.json; do
+  cars="$(for f in "$SIDECAR_DIR"/*.json "$PI_SIDECAR_DIR"/*.json; do
             [ -f "$f" ] || continue
             sidecar_read "$f"
           done)"
-  printf '%s\n' "$cars" | jq -s -c --arg ps "$ps_tab" '
+  [ -r "$PROC_STAT" ] && btime="$(awk '$1 == "btime" { print $2; exit }' "$PROC_STAT")"
+  printf '%s\n' "$cars" | jq -s -c --arg ps "$ps_tab" --arg btime "$btime" \
+      --arg hz "$(getconf CLK_TCK 2>/dev/null || echo 100)" '
     def epoch: try (gsub(" +"; " ") | sub("^ | $"; ""; "g")
                     | strptime("%a %b %d %H:%M:%S %Y") | mktime) catch null;
+    def began: if test("^[0-9]{1,20}$")
+               then try (($btime | tonumber) + (tonumber / ($hz | tonumber) | floor)) catch null
+               else epoch end;
     ([ $ps | split("\n")[]
        | capture("^\\s*(?<pid>[0-9]+)\\s+(?<start>.*\\S)\\s*$")? ]
      | map({key: .pid, value: (.start | epoch)}) | from_entries) as $started
     | [ .[]
         | select(.sid != "" and .start != "")
         | ($started[.pid] // null) as $t
-        | (.start | epoch) as $s
+        | (.start | began) as $s
         | select($t != null and $s != null and (($t - $s) | fabs) <= 2)
         | {session_id: .sid, agent: .agent} ]'
 }
@@ -1252,7 +1616,7 @@ if [ "$PRINT_VALIAS" -eq 1 ]; then
 fi
 
 if [ "$PRINT" -eq 1 ]; then
-  generate
+  generate realm
   exit 0
 fi
 
@@ -1454,7 +1818,7 @@ tmp="$(mktemp "$STATE_DIR/vmailbox.XXXXXX")"
 vtmp="$(mktemp "$STATE_DIR/valias.XXXXXX")"
 # shellcheck disable=SC2064
 VALIAS_TEXT=""
-trap 'rm -f "$tmp" "$tmp.db" "$vtmp" "$vtmp.db" ${VALIAS_TEXT:+"$VALIAS_TEXT"}; rmdir "$LOCKDIR" 2>/dev/null || true; req_clean' EXIT
+trap 'rm -f "$tmp" "$tmp.db" "$vtmp" "$vtmp.db" ${VALIAS_TEXT:+"$VALIAS_TEXT"} ${REALM_TMP:+"$REALM_TMP"}; rmdir "$LOCKDIR" 2>/dev/null || true; req_clean' EXIT
 
 # Build the alias text UNDER the lock. It was built before the lock, and
 # the lock is a mkdir spin, not a queue: a run whose snapshot of the live sessions
@@ -1469,7 +1833,11 @@ if [ "$DO_VALIAS" -eq 1 ]; then
   generate_valias > "$VALIAS_TEXT" || VALIAS_RC=$?
 fi
 if [ "$VALIAS_ONLY" -eq 0 ]; then
-generate > "$tmp"
+# A STORE BY ITS NAME: this is the one run that asks atom and keeps its answer.
+# realm_load fills REALM_TMP when atom answered; it is put in place below.
+REALM_WRITE=1
+REALM_TMP="$(mktemp "$REALM_KEPT.XXXXXX")" || REALM_TMP=""
+generate realm > "$tmp"
 # 0640: the CONSUMER (virtual(8)) reads the map via its primary group _postfix
 # (gid 27) off the setgid map dir — owner rw, group r. mktemp/postmap default
 # to 0600/0644; without this clamp the umask would leave 0644 (world-readable) and
@@ -1484,6 +1852,19 @@ if [ "$DO_POSTMAP" -eq 1 ]; then
   mv -f "$tmp.db" "$VMAILBOX.db"
 else
   mv -f "$tmp" "$VMAILBOX"
+fi
+
+# THE LAST GOOD REALM ROWS (A STORE BY ITS NAME) are kept HERE and nowhere
+# else: by the writing run, under the lock, once the map they belong to is in
+# place. REALM_TMP holds text only when atom answered this run; left empty,
+# the kept rows stay as they were and the exit trap clears the temp. A kept
+# file that cannot be put in place stops nothing: the map is there already.
+if [ -n "$REALM_TMP" ] && [ -s "$REALM_TMP" ]; then
+  if chmod 0640 "$REALM_TMP" && mv -f "$REALM_TMP" "$REALM_KEPT"; then
+    REALM_TMP=""
+  else
+    printf 'vmailbox-gen: could not keep the realm rows in %s\n' "$REALM_KEPT" >&2
+  fi
 fi
 
 printf 'vmailbox-gen: wrote %s (%d entries) for host %s\n' \

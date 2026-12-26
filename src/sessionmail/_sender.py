@@ -29,6 +29,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -59,6 +60,9 @@ DEFAULT_SENDMAIL = "/usr/sbin/sendmail"         # send:2450, no PATH hop
 SIG_NS_DEFAULT = "session-mail@example.com"     # send:2149
 SIG_FIELDS = "from:to:subject:date:message-id"
 NO_SUBJECT = "(no subject)"                      # send:82
+#: The domain the postfix path qualifies a bare From with (`from_domain`).
+FROM_DOMAIN_VAR = "SESSIONMAIL_FROM_DOMAIN"
+FROM_DOMAIN_KEY = "postfix.from_domain"
 #: A C-locale [:space:], which is what `tr -d '[:space:]'` counts as no ink.
 C_SPACE = b" \t\n\r\x0b\x0c"
 #: C0 controls and DEL, less TAB (white space in a header) and CR/LF (their
@@ -114,6 +118,12 @@ def host_of(env: Mapping[str, str]) -> str:
     variable, else the settings file's `host`, else the short hostname;
     stripped, lowercased. "" when none is set: `_deliver` refuses."""
     return _host.name(env)
+
+
+def from_domain(env: Mapping[str, str]) -> str | None:
+    """`$SESSIONMAIL_FROM_DOMAIN`, trimmed, when non-empty; else the settings
+    file's `postfix.from_domain`; else None."""
+    return (env.get(FROM_DOMAIN_VAR) or "").strip() or _settings.file_text(FROM_DOMAIN_KEY, env)
 
 
 # ── the writing model ────────────────────────────────────────────────────────
@@ -256,6 +266,21 @@ def qualify_bare(value: str, domain: str) -> str:
     return f"{value.strip()}@{domain}"
 
 
+def qualify_own(value: str, own: str, domain: str) -> str:
+    """VALUE qualified with `@DOMAIN` when it is a bare address of the
+    sender's own: its local part before any `+` is OWN's, qualified or not (`SEAT`,
+    `SEAT+memory`, `SEAT+anything`). Any other address, bare or not, is left
+    exactly as given. Postfix would append myorigin to a bare one, the host's
+    name, which in a second account on one host is the OTHER account's twin.
+    Own addresses only: which account another bare name means is not this
+    function's to say."""
+    mine = addr_spec(own).partition("@")[0].partition("+")[0].lower()
+    a = addr_spec(value)
+    if not mine or not a or "@" in a or a.partition("+")[0].lower() != mine:
+        return value
+    return qualify_bare(value, domain)
+
+
 def canon_addr(value: str) -> str:
     """The signed reduction: lowercased local-part, +extension kept, domain
     dropped. A residue that cannot be one is refused rather than half-signed
@@ -311,6 +336,14 @@ def fold(name: str, value: str, width: int = LINE_SHOULD) -> str:
         else:
             lines[-1] += " " + word
     return "\n".join(lines)
+
+
+def header_line(name: str, value: str) -> str:
+    """The `--header` line: one line as typed, or `fold()` when that line
+    would pass LINE_MUST octets (RFC 5322 2.1.1 counts octets, so UTF-8 is
+    measured encoded). Short headers are unchanged."""
+    line = f"{name}: {value}"
+    return fold(name, value) if len(line.encode("utf-8")) > LINE_MUST else line
 
 
 def rfc2047(text: str) -> str:
@@ -467,12 +500,21 @@ class Request:
     #: Checked in `validate` (malformed, non-ASCII, over-long, equal to this
     #: send's threading ids) and at the top of `_deliver` (this host, bare).
     message_id: str | None = None
+    #: `--part FILE`, repeatable: each file is one more FORM of the body, a
+    #: leaf after it in the multipart/alternative. Read and checked by
+    #: `read_parts`; a structured caller hands `send(parts=...)` the bytes.
+    part_files: list[str] = field(default_factory=list)
+    #: `--pipe CMD`: the signed wire goes to CMD's stdin INSTEAD of the carrier.
+    #: `--also-pipe CMD`: the same bytes go to CMD AFTER the carrier accepted.
+    #: Command line only; the MCP door has no such parameter. See `pipe_argv`.
+    pipe: str | None = None
+    also_pipe: str | None = None
 
 
 VALUED = {"--from": "from_", "--subject": "subject", "--project": "project",
           "--task": "task", "--body-file": "body_file", "--supersedes": "supersedes",
           "--in-reply-to": "in_reply_to", "--renderer": "renderer",
-          "--message-id": "message_id"}
+          "--message-id": "message_id", "--pipe": "pipe", "--also-pipe": "also_pipe"}
 
 
 def parse_argv(argv: list[str]) -> Request:
@@ -490,6 +532,11 @@ def parse_argv(argv: list[str]) -> Request:
             continue
         if flag == "--raw":
             req.raw = True
+            continue
+        if flag == "--part":
+            if not args:
+                raise Refused("--part needs a value", kind="usage")
+            req.part_files.append(args.pop(0))
             continue
         if flag in VALUED or flag in ("--cc", "--bcc"):
             if not args:
@@ -515,10 +562,32 @@ def parse_argv(argv: list[str]) -> Request:
     return req
 
 
+def pipe_argv(cmd: str) -> list[str]:
+    """CMD as an argv: `shlex.split`, no shell. An open quote, or nothing, is refused."""
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as exc:
+        raise Refused(f"--pipe/--also-pipe {cmd!r} cannot be split into a command ({exc})",
+                      kind="usage")
+    if not argv:
+        raise Refused("--pipe/--also-pipe names no command", kind="usage")
+    return argv
+
+
 def validate(req: Request) -> None:
     """Every argument refusal, in the bash's order (send:1013-1095)."""
     if not req.from_:
         raise Refused("missing --from", kind="usage")
+    # A command to hand the signed bytes to: refused BEFORE anything is minted.
+    if req.pipe is not None and req.also_pipe is not None:
+        raise Refused("--pipe and --also-pipe together: which is it? --pipe REPLACES the "
+                      "carrier, --also-pipe follows it", kind="usage")
+    if (req.pipe is not None or req.also_pipe is not None) and any(req.bcc):
+        raise Refused("--pipe/--also-pipe with --bcc: the wire carries Bcc for `sendmail -t` "
+                      "to strip, and a pipe would file it - refusing to send", kind="usage")
+    for cmd in (req.pipe, req.also_pipe):
+        if cmd is not None:
+            pipe_argv(cmd)
     # DOOR 2: a structured request's own headers. The
     # CLI door's `_send.parse_headers` refuses these too, but a structured
     # caller (the pager, the MCP or a web door) comes straight here, so the
@@ -569,6 +638,13 @@ def validate(req: Request) -> None:
             raise Refused(f"control character {bad.group()!r} in the {name} value - refusing to "
                           f"send: a header value is text, and TAB is the only control it may "
                           f"carry", kind=kind)
+    # A word no line can hold: folding cannot bring it under LINE_MUST, and a
+    # dropped header would send a wrong mail, so it is refused.
+    for name, value in req.headers:
+        if any(len(ln.encode("utf-8")) > LINE_MUST for ln in fold(name, value).split("\n")):
+            n = max(len(w.encode("utf-8")) for w in f"{name}: {value}".split(" "))
+            raise Refused(f"header {name!r} holds a word of {n} octets; no header line may "
+                          f"pass {LINE_MUST} (RFC 5322 2.1.1) - refusing to send", kind="header")
     for flag in ("--supersedes", "--in-reply-to"):
         attr = "supersedes" if flag == "--supersedes" else "in_reply_to"
         value = getattr(req, attr)
@@ -630,6 +706,83 @@ def check_body(body: bytes, what: str = "the body") -> None:
     if not body.translate(None, C_SPACE):
         raise Refused(f"{what} has no body in it ({len(body)} bytes, none "
                       f"of them non-whitespace) - refusing to send", kind="body")
+
+
+# ── parts: one more form of the body ────────────────────────────────────────
+
+#: A part's Content-Type, by its file's extension. A fixed table, never
+#: `mimetypes`: that reads the host's own files, so one command would write
+#: two types on two hosts. Text only: every leaf `build` writes says charset=utf-8, and a
+#: binary part (a PNG, a PDF) is the attachment's design, not this one.
+#: No text/plain, text/html or text/markdown: the body is markdown sent as
+#: text/plain and the page is its html, so a leaf of any of the three is the
+#: words a second time, and a reader has two answers to "the words".
+PART_TYPES = {".svg": "image/svg+xml", ".json": "application/json", ".csv": "text/csv",
+              ".xml": "application/xml"}
+
+
+def check_parts(parts: list[tuple[str, bytes]], names: list[str] | None = None) -> None:
+    """The PARTS' refusals, whichever door they came through, as `check_body`
+    is the body's. Each is (content type, bytes); NAMES says each one's source
+    in a refusal (`--part 'tree.svg'`), else its place in the list."""
+    known = sorted(set(PART_TYPES.values()))
+    seen: set[str] = set()
+    for n, (ctype, data) in enumerate(parts):
+        what = names[n] if names else f"part {n + 1}"
+        if ctype not in known:
+            raise Refused(f"{what}: {ctype!r} is not a type a part may have - refusing to "
+                          f"send. Known: {', '.join(known)}.", kind="body")
+        if ctype in seen:
+            raise Refused(f"{what}: a second {ctype} part - refusing to send: a reader asks "
+                          f"for a form by its type, so each type is given once.", kind="body")
+        seen.add(ctype)
+        check_body(data, what)
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Refused(f"{what} is not UTF-8 - refusing to send: a part is written "
+                          f"charset=utf-8, so its bytes must be", kind="body") from None
+
+
+def read_parts(req: Request) -> list[tuple[str, bytes]]:
+    """(content type, bytes) for each `--part FILE`, in the order given: the
+    type from the file's extension (PART_TYPES), the bytes as they are. Refuse,
+    never guess a type and never skip a part."""
+    if not req.part_files:
+        return []
+    if req.no_body:
+        raise Refused("--part with --no-body - refusing to send: a part is one more form "
+                      "of the body, and this mail has none. Give a body.", kind="usage")
+    out: list[tuple[str, bytes]] = []
+    names: list[str] = []
+    for path in req.part_files:
+        if not path:
+            raise Refused("--part was given an EMPTY path - refusing to send (an unset "
+                          "shell variable looks like this)", kind="body")
+        if path == "-":
+            raise Refused("--part -: stdin is never read as a part - pass a real path",
+                          kind="body")
+        p = Path(path)
+        ctype = PART_TYPES.get(p.suffix.lower())
+        if ctype is None:
+            raise Refused(f"--part {path!r}: a part's type comes from its file's extension, "
+                          f"and {p.suffix or 'no extension'!r} is not one this send writes - "
+                          f"refusing to send. Known: {', '.join(sorted(PART_TYPES))}.",
+                          kind="body")
+        if not p.exists():
+            raise Refused(f"--part: no such file: {path!r} - refusing to send", kind="body")
+        if not p.is_file():
+            raise Refused(f"--part: not a regular file: {path!r} - refusing to send",
+                          kind="body")
+        try:
+            data = p.read_bytes()
+        except OSError as exc:
+            raise Refused(f"--part: cannot read {path!r} ({exc.strerror}) - refusing to send",
+                          kind="body") from None
+        out.append((ctype, data))
+        names.append(f"--part {path!r}")
+    check_parts(out, names)
+    return out
 
 
 # ── render: a human on the line owes a page (task 4b, decision 2) ────────────
@@ -789,12 +942,15 @@ def _render_external(req: Request, body: bytes, env: Mapping[str, str], program:
             Path(path).unlink(missing_ok=True)
 
 
-def boundary_for(body: bytes, page: bytes, given: str | None = None) -> str:
-    """`=_sesh890_` and 32 random hex, proven absent from both parts (send:1846)."""
+def boundary_for(body: bytes, page: bytes | None, given: str | None = None,
+                 parts: list[tuple[str, bytes]] | None = None) -> str:
+    """`=_sesh890_` and 32 random hex, proven absent from every leaf: the body,
+    the page when there is one, and each part (send:1846)."""
+    leaves = [body, *([] if page is None else [page]), *(data for _, data in parts or [])]
     while True:
         b = given or "=_sesh890_" + os.urandom(16).hex()
         given = None
-        if b.encode() not in body and b.encode() not in page:
+        if not any(b.encode() in leaf for leaf in leaves):
             return b
 
 
@@ -836,17 +992,53 @@ def header_values(head: bytes, name: str) -> list[str]:
     return values
 
 
+def epoch_second(name: str) -> str:
+    """The delivery second a maildir file NAME starts with, or "" for a name
+    that does not start with one.
+
+    Every delivering hand on this stack names the file `<sec>.<rest>`:
+    postfix virtual(8) `<sec>.V<dev>I<inode>M<usec>.<host>`, the drop
+    `<sec>.M<usec>P<pid>Q<seq>[R<hex>].<host>` (`_drop.write`); a reader's
+    move to cur/ appends `:2,<flags>` and leaves the prefix alone. So two
+    names with the same prefix were delivered in the same second."""
+    head = name.split(".", 1)[0]
+    return head if head.isdigit() else ""
+
+
+def newest_first(dirnames: list[str], filenames: list[str]) -> None:
+    """Reorder one `os.walk` step, in place, so a just-delivered file is read
+    first: `new/` before `cur/` (a parent sits in new/ until a reader moves
+    it, and new/ is small), and each dir's names in REVERSE name order.
+
+    Why the name and not a stat: the name starts with the delivery epoch
+    (`epoch_second`), ten digits from 2001 to 2286, so string order is time
+    order and the listing the walk already made is all it needs. A name that
+    does not follow the format sorts by its own letters; it is read like any
+    other, never skipped. ONLY the order changes: every file is still read
+    before an id is reported absent."""
+    dirnames.sort(key=lambda d: (d != "new", d != "cur", d))
+    filenames.sort(reverse=True)
+
+
 def find_messages(root: Path, ids: set[str], *,
-                  budget: "ParentBudget | None" = None) -> dict[str, str]:
+                  budget: "ParentBudget | None" = None,
+                  newest: bool = False) -> dict[str, str]:
     """Each wanted `<id>` to ONE file under ROOT whose Message-ID is it.
     A plain walk of every box's new/ and cur/; stops when all are found,
-    or, given a BUDGET, when it runs out (what was found so far)."""
+    or, given a BUDGET, when it runs out (what was found so far).
+
+    The walk takes the filesystem's own order (APFS: a hash of the name)
+    unless NEWEST, which reads new/ first and the newest names first
+    (`newest_first`): the reply From: lookup's order. The
+    threading lookup does not ask for it, so its result is unchanged."""
     wanted = {i: i.strip("<>").encode() for i in ids}
     found: dict[str, str] = {}
     if not wanted or not root.is_dir():
         return found
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d != "tmp" and not d.startswith(".")]
+        if newest:
+            newest_first(dirnames, filenames)
         if os.path.basename(dirpath) not in ("new", "cur"):
             continue
         for name in filenames:
@@ -974,15 +1166,17 @@ def notmuch_files(root: Path, ids: set[str], env: Mapping[str, str], *,
 
 
 def find_parents(root: Path, ids: set[str], env: Mapping[str, str], *,
-                 budget: ParentBudget | None = None) -> dict[str, str]:
+                 budget: ParentBudget | None = None,
+                 newest: bool = False) -> dict[str, str]:
     """notmuch first, then the walk for whatever it did not find (a bare box
     without notmuch, an index that has not seen a just-arrived parent yet).
     Given a BUDGET, both stop when it runs out (`budget.spent`); without one,
-    the walk runs to the end."""
+    the walk runs to the end. NEWEST walks new/ and the newest names first
+    (`find_messages`)."""
     found = notmuch_files(root, ids, env, budget=budget)
     rest = ids - found.keys()
     if rest:
-        found.update(find_messages(root, rest, budget=budget))
+        found.update(find_messages(root, rest, budget=budget, newest=newest))
     return found
 
 
@@ -1074,7 +1268,9 @@ def check_key_seat(from_: str, env: Mapping[str, str], required: bool, err: list
     is not compared (the verifier owns that). Only an ADDRESS-SHAPED principal is
     compared: one holding `+` or `@`, or any `<x> seat` key. A bare keyholder
     agent name (`alice`) names no seat. A `proj seat` key is the seat `proj`
-    and matches From `proj` only, never `proj+*`.
+    and matches From `proj`, and `proj+SHORT` when SHORT is this session's
+    first 8 hex (identity v2 step 3, `_send.session_tagged`); never any
+    other `proj+*`: another session's tag, or `+repro-oracle`.
 
     Under $SESSIONMAIL_REQUIRE_SIGNATURE a mismatch is REFUSED (kind
     identity); without it the send signs as-is and says so on stderr. Not
@@ -1109,6 +1305,11 @@ def check_key_seat(from_: str, env: Mapping[str, str], required: bool, err: list
     if sid and canon_addr(asked) == sid:
         return
     if canon_addr(asked) == seat:
+        return
+    # Identity v2 step 3: message send's From is SEAT+SHORT, SHORT this
+    # session's first 8 hex (_send.session_tagged). Only THIS session's tag
+    # passes: another session's tag, or `+repro-oracle`, is still compared.
+    if sid and re.fullmatch(r"[0-9a-f]{8}", sid[:8]) and canon_addr(asked) == f"{seat}+{sid[:8]}":
         return
     said = (f"the session key names {principal!r} ($CLAUDE_SESSION_PUB comment {comment!r}) "
             f"but this send's From is {asked!r}")
@@ -1210,13 +1411,30 @@ def preflight(req: Request, host: str, env: Mapping[str, str],
         maps = done.stdout.replace(",", " ").split()
     if not maps:
         return
+    served: frozenset[str] | None = None
     for label, value in [("To", req.to)] + [("Cc", a) for a in req.cc] + [("Bcc", a) for a in req.bcc]:
-        if not value or not is_local(value, host):
+        if not value:
             continue
+        realm = ""
+        if not is_local(value, host):
+            # A domain postfix serves here (a store's realm) is one of ours
+            # too: asked once a send, and only for an address at another name.
+            if served is None:
+                served = served_domains(postconf, env)
+            realm = addr_spec(value).rpartition("@")[2].lower()
+            if realm not in served:
+                continue
         addr = lookup_addr(value, host)
         if any(subprocess.run([postmap, "-q", addr, m], capture_output=True, env=dict(env)).returncode == 0
                for m in maps):
             continue
+        if realm:
+            raise Refused(
+                f"REFUSING TO SEND - {label} '{addr}' is not deliverable: there is no mailbox "
+                f"row for that name at {realm}, a domain postfix serves on this host, so "
+                f"submitting would 'succeed' and then BOUNCE into the sender's box. NOTHING "
+                f"WAS SUBMITTED, to this recipient or any other. Check the map: "
+                f"postmap -q '{addr}' {' '.join(maps)}", EX_MTA, kind="undeliverable")
         relayed = _relay(value, addr, postmap, postconf, env)
         if relayed is not None:
             if label == "To":
@@ -1235,6 +1453,18 @@ def preflight(req: Request, host: str, env: Mapping[str, str],
             f"route for it, so submitting would 'succeed' and then BOUNCE into the sender's "
             f"box. NOTHING WAS SUBMITTED, to this recipient or any other. Check the map: "
             f"postmap -q '{addr}' {' '.join(maps)}", EX_MTA, kind="undeliverable")
+
+
+def served_domains(postconf: str | None, env: Mapping[str, str]) -> frozenset[str]:
+    """The domains postfix delivers to boxes for (`virtual_mailbox_domains`),
+    lowercased; only plain names, never a map reference. Empty when postconf
+    cannot say."""
+    if postconf is None:
+        return frozenset()
+    done = subprocess.run([postconf, "-h", "virtual_mailbox_domains"], capture_output=True,
+                          text=True, env=dict(env))
+    return frozenset(d.lower() for d in done.stdout.replace(",", " ").split()
+                     if ":" not in d and "/" not in d)
 
 
 def _relay(value: str, addr: str, postmap: str, postconf: str | None,
@@ -1407,10 +1637,17 @@ def qp_encode(data: bytes) -> bytes:
 
 def build(req: Request, body: bytes, *, host: str, date: str, message_id: str,
           references: list[str], session: str, signature: str | None,
-          page: bytes | None = None, boundary: str = "", model: str = "") -> bytes:
+          page: bytes | None = None, boundary: str = "", model: str = "",
+          parts: list[tuple[str, bytes]] | None = None) -> bytes:
     """The header block in build_message's order, then the body's own bytes
     (send:1887-2111), each leaf quoted-printable instead when a line of it is
-    past LINE_LIMIT (`_leaf_cte`). Pure."""
+    past LINE_LIMIT (`_leaf_cte`). Pure.
+
+    With a PAGE or PARTS the mail is one multipart/alternative, one level:
+    the words first, then the page, then each part in the order given, so the
+    last is the richest form. No leaf carries a Content-Disposition (no
+    signature covers one, and the verifier refuses it), so a part has no
+    filename: a reader asks for it by its type."""
     h = [f"From: {req.from_}", f"To: {req.to}"]
     cc, bcc = ", ".join(a for a in req.cc if a), ", ".join(a for a in req.bcc if a)
     if cc:
@@ -1421,12 +1658,15 @@ def build(req: Request, body: bytes, *, host: str, date: str, message_id: str,
     if req.in_reply_to:
         h.append(f"In-Reply-To: {req.in_reply_to}")
         h.append("References: " + "\n ".join(references))
-    content_type = (f'multipart/alternative; boundary="{boundary}"' if page is not None
+    leaves = [("text/plain", body), *([] if page is None else [("text/html", page)]),
+              *(parts or [])]
+    multi = len(leaves) > 1
+    content_type = (f'multipart/alternative; boundary="{boundary}"' if multi
                     else "text/plain; charset=utf-8")
     # A single part carries its own encoding. A multipart's top level
     # stays 8bit: RFC 2045 section 6.4 forbids QP or base64 on a multipart
     # entity, so its parts are encoded each on their own, below.
-    cte, data = _leaf_cte(body) if page is None else ("8bit", body)
+    cte, data = ("8bit", body) if multi else _leaf_cte(body)
     h += ["MIME-Version: 1.0", f"Content-Type: {content_type}",
           f"Content-Transfer-Encoding: {cte}"]
     if req.project:
@@ -1436,7 +1676,7 @@ def build(req: Request, body: bytes, *, host: str, date: str, message_id: str,
     if req.original_subject:
         h.append(fold(ORIGINAL_SUBJECT, req.original_subject))
     for name, value in req.headers:
-        h.append(f"{name}: {value}")
+        h.append(header_line(name, value))
     if req.supersedes:
         h.append(f"Supersedes: {req.supersedes}")
     if session:
@@ -1447,13 +1687,15 @@ def build(req: Request, body: bytes, *, host: str, date: str, message_id: str,
     if signature:
         h.append(signature)
     head = ("\n".join(h) + "\n\n").encode("utf-8")
-    if page is None:
+    if not multi:
         return head + data
-    part = "Content-Type: text/{}; charset=utf-8\nContent-Transfer-Encoding: {}\n\n"
-    (text_cte, text), (html_cte, html) = _leaf_cte(body), _leaf_cte(page)
-    return (head + f"--{boundary}\n{part.format('plain', text_cte)}".encode() + text
-            + f"\n--{boundary}\n{part.format('html', html_cte)}".encode() + html
-            + f"\n--{boundary}--\n".encode())
+    part = "Content-Type: {}; charset=utf-8\nContent-Transfer-Encoding: {}\n\n"
+    wire = head
+    for n, (ctype, raw) in enumerate(leaves):
+        leaf_cte, encoded = _leaf_cte(raw)
+        wire += (("\n" if n else "") + f"--{boundary}\n{part.format(ctype, leaf_cte)}").encode()
+        wire += encoded
+    return wire + f"\n--{boundary}--\n".encode()
 
 
 @dataclass
@@ -1465,7 +1707,8 @@ class Receipt:
 
 def send(req: Request, body: bytes, env: Mapping[str, str], *, now: int | None = None,
          pid: int | None = None, rand: int | None = None,
-         boundary: str | None = None) -> Receipt:
+         boundary: str | None = None,
+         parts: list[tuple[str, bytes]] | None = None) -> Receipt:
     """THE CORE: a request already parsed, a body already in hand; a Receipt
     back, or `Refused` carrying the notices gathered before it. Every door
     ends here - `run` below for an argv, a web API directly (the CLI and the
@@ -1481,8 +1724,13 @@ def send(req: Request, body: bytes, env: Mapping[str, str], *, now: int | None =
             body = b""
         else:
             check_body(body)
+        parts = list(parts or [])
+        if parts and req.no_body:
+            raise Refused("a part with no body - refusing to send: a part is one more form "
+                          "of the body, and this mail has none. Give a body.", kind="usage")
+        check_parts(parts)
         return Receipt(_deliver(req, body, env, notices, now=now, pid=pid, rand=rand,
-                                boundary=boundary), notices)
+                                boundary=boundary, parts=parts), notices)
     except Refused as refusal:
         refusal.notices = notices
         raise
@@ -1535,7 +1783,8 @@ def mint(host: str, epoch: int, pid: int, rand: int) -> tuple[str, str]:
 
 
 def _deliver(req: Request, body: bytes, env: Mapping[str, str], err: list[str], *,
-             now: int | None, pid: int | None, rand: int | None, boundary: str | None) -> str:
+             now: int | None, pid: int | None, rand: int | None, boundary: str | None,
+             parts: list[tuple[str, bytes]] | None = None) -> str:
     host = host_of(env)
     if not host:
         raise Refused("this host has no name - refusing to send: $SESSIONMAIL_HOST, the "
@@ -1550,7 +1799,8 @@ def _deliver(req: Request, body: bytes, env: Mapping[str, str], err: list[str], 
     # Render before anything else touches the world (send:1642-1855); the
     # title is the subject as typed, before RFC 2047.
     page = render(req, body, env) if render_owed(req, env, root_of(env), err) else None
-    mime_boundary = boundary_for(body, page, boundary) if page is not None else ""
+    mime_boundary = (boundary_for(body, page, boundary, parts)
+                     if page is not None or parts else "")
 
     # Wire forms are fixed BEFORE signing: encode-then-sign (send:1875-1877).
     req.subject = rfc2047(req.subject)
@@ -1582,22 +1832,28 @@ def _deliver(req: Request, body: bytes, env: Mapping[str, str], err: list[str], 
     split = _operator.split_notice(env)           # said once in this process
     if split is not None:
         err.append(f"{PREFIX}⚠  {split}")
-    carrier = _settings.carrier(env)              # before the pre-flight and the mint
-    if carrier.kind == "refused":
+    # `--pipe`: no carrier read, no pre-flight, no drop pre-flight - a pipe has no route.
+    piping = req.pipe is not None
+    carrier = None if piping else _settings.carrier(env)   # before the pre-flight and the mint
+    if carrier is not None and carrier.kind == "refused":
         raise Refused(f"no MTA: {carrier.why} - NOTHING WAS SENT", EX_MTA, kind="mta")
-    if carrier.kind == "drop":                    # the drop writes into the mail root itself
+    if carrier is not None and carrier.kind == "drop":   # the drop writes into the mail root itself
         refused = _operator.split_root_refusal(env)
         if refused:
             raise Refused(f"REFUSING TO SEND (mail drop) - {refused} - NOTHING WAS SENT",
                           EX_MTA, kind="undeliverable")
-    sendmail = carrier.path or DEFAULT_SENDMAIL
-    dropping = drop_preflight(req, env) if carrier.kind == "drop" else None
-    if dropping is not None:
+    sendmail = (carrier.path or DEFAULT_SENDMAIL) if carrier is not None else ""
+    dropping = drop_preflight(req, env) if carrier is not None and carrier.kind == "drop" else None
+    if piping:
+        # A pipe has no transit either: a bare From is qualified HERE, before the
+        # mint and the build, as the drop does.
+        req.from_ = qualify_bare(req.from_, _drop.origin(env, host, err))
+    elif dropping is not None:
         # Postfix appends myorigin to a bare From in transit; the drop
         # has no transit, so it is done HERE, before the mint, the build and
         # the signature, never to built bytes. The Return-Path follows
         # (`drop_deliver`). The postfix path never comes here: its From stays
-        # bare, byte for byte as before.
+        # bare, byte for byte as before, unless postfix.from_domain is set.
         req.from_ = qualify_bare(req.from_, dropping.origin)
     else:
         if not (os.path.isfile(sendmail) and os.access(sendmail, os.X_OK)):
@@ -1605,6 +1861,16 @@ def _deliver(req: Request, body: bytes, env: Mapping[str, str], err: list[str], 
                           f"Install postfix, name the MTA in $SESSIONMAIL_SENDMAIL, or set "
                           f"SESSIONMAIL_SENDMAIL=drop to write straight into this host's "
                           f"maildirs.", EX_MTA, kind="mta")
+        d = from_domain(env)
+        if d:                       # before the mint and the signature; `-f` follows
+            own = req.from_
+            req.from_ = qualify_bare(req.from_, d)
+            # The sender's own bare addresses stay in its domain too, or
+            # postfix's myorigin sends them to the other account's twin.
+            # Before the pre-flight, so a row missing there refuses.
+            req.to = qualify_own(req.to, own, d)
+            req.cc = [qualify_own(a, own, d) for a in req.cc]
+            req.bcc = [qualify_own(a, own, d) for a in req.bcc]
         preflight(req, host, env, err)
 
     # Threading: notmuch when it is here, else one walk of the maildir, for
@@ -1654,7 +1920,7 @@ def _deliver(req: Request, body: bytes, env: Mapping[str, str], err: list[str], 
     # strips it), no signature yet.
     wire = build(req, body, host=host, date=date, message_id=message_id,
                  references=references, session=session, signature=None,
-                 page=page, boundary=mime_boundary, model=model)
+                 page=page, boundary=mime_boundary, model=model, parts=parts)
 
     # Sign (send:2126-2173; 7(b): a send never fails for want of a key,
     # unless the seat asked for $SESSIONMAIL_REQUIRE_SIGNATURE).
@@ -1678,8 +1944,14 @@ def _deliver(req: Request, body: bytes, env: Mapping[str, str], err: list[str], 
     if signature:
         wire = _sig.insert_header(wire, signature)
 
+    if piping:
+        return pipe_deliver(wire, pipe_argv(req.pipe), message_id, env, err)
+
     if dropping is not None:
-        return drop_deliver(req, wire, dropping, message_id, err)
+        sent = drop_deliver(req, wire, dropping, message_id, err)
+        if req.also_pipe is not None:
+            also_pipe(wire, pipe_argv(req.also_pipe), env, err)
+        return sent
 
     # Hand to the MTA (send:2445-2457). The ENVELOPE sender is the address
     # alone: `-f` is an address, never a name-addr (the From
@@ -1695,7 +1967,41 @@ def _deliver(req: Request, body: bytes, env: Mapping[str, str], err: list[str], 
         raise Refused(f"the MTA did not accept the message: {sendmail} exit {done.returncode}"
                       + (f": {said}" if said else ""), EX_MTA, kind="mta", sent="unknown")
     err.append(f"{PREFIX}sent via smtp (postfix) {ARROW} {lookup_addr(req.to, host)}")
+    if req.also_pipe is not None:
+        also_pipe(wire, pipe_argv(req.also_pipe), env, err)
     return message_id
+
+
+def pipe_deliver(wire: bytes, argv: list[str], message_id: str, env: Mapping[str, str],
+                 err: list[str]) -> str:
+    """`--pipe`: the signed wire to CMD's stdin, in place of the carrier. No shell."""
+    try:
+        done = subprocess.run(argv, input=wire, capture_output=True, env=dict(env))
+    except OSError as exc:
+        raise Refused(f"the pipe command could not start: {argv[0]} ({exc.strerror}) - "
+                      f"NOTHING WAS SENT", EX_MTA, kind="mta")
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip()
+        raise Refused(f"the pipe command did not accept the message: {argv[0]} exit "
+                      f"{done.returncode}" + (f": {said}" if said else ""),
+                      EX_MTA, kind="mta", sent="unknown")
+    err.append(f"{PREFIX}sent via pipe {ARROW} {argv[0]}")
+    return message_id
+
+
+def also_pipe(wire: bytes, argv: list[str], env: Mapping[str, str], err: list[str]) -> None:
+    """`--also-pipe`: the same bytes to CMD AFTER the carrier accepted. A failure is
+    one warning notice; the mail went, so this never raises."""
+    try:
+        done = subprocess.run(argv, input=wire, capture_output=True, env=dict(env))
+    except OSError as exc:
+        err.append(f"{PREFIX}⚠  --also-pipe {argv[0]} could not start ({exc.strerror}); "
+                   f"the mail WAS sent")
+        return
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip()
+        err.append(f"{PREFIX}⚠  --also-pipe {argv[0]} exit {done.returncode}"
+                   + (f": {said}" if said else "") + "; the mail WAS sent")
 
 
 def send_request(req: Request, env: Mapping[str, str], **mint: int | str | None) -> Receipt:
@@ -1704,7 +2010,8 @@ def send_request(req: Request, env: Mapping[str, str], **mint: int | str | None)
     Validated HERE as well as in send(), so a bad id is still reported before
     a bad body file, as it always was (the order tests pin it)."""
     validate(req)
-    return send(req, read_body(req), env, **mint)  # type: ignore[arg-type]
+    body = read_body(req)                        # the body's refusals first, as ever
+    return send(req, body, env, parts=read_parts(req), **mint)  # type: ignore[arg-type]
 
 
 def run(argv: list[str], env: Mapping[str, str], *, now: int | None = None,

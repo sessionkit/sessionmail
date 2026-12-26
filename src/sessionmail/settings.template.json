@@ -1,1 +1,1 @@
-{"version": 1, "hooks": false, "sendmail": "drop"}
+{"version": 1, "hooks": false, "sendmail": "drop", "linger": 30}

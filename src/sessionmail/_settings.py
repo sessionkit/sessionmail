@@ -393,6 +393,38 @@ def seat_keys_dir(env: Mapping[str, str] | None = None) -> Path:
     return seat_keys_leaf(env)[0]
 
 
+#: The leaf the notmuch hook's post-new seam keeps its `lock`, `again` and
+#: `log` in (`notmuch/post-new`, `post_new_state`).
+POST_NEW = "post-new"
+
+
+def post_new_leaf(env: Mapping[str, str] | None = None) -> tuple[Path, str]:
+    """(path, source) for the post-new seam's state folder, as the hook's own
+    `post_new_state` chooses it, so that a hand run of the seam's command can
+    take the runner's `lock` (`message path --post-new`): rules 2-4, with
+    both roots under ENV's HOME.
+
+      2. `$HOME/.sessionmail/post-new` while it is a real folder that is not
+         the new one, `old`;
+      3. `$HOME/.sessionkit/mail/state/post-new` when it is a folder, `new`;
+      4. else that same new path, `fresh-new`: the hook makes it at its
+         first run with the key set.
+
+    No override: `$SESSIONMAIL_HOME` never applies, as it never does in the
+    hook. launchd, postfix and agents run that one script, so all of them
+    take one lock, and no caller's environment may move it. The hook
+    restates this in sh, and a test pins the two equal case by case. Never
+    writes."""
+    home = _home(env)
+    return _choose(POST_NEW, home / OLD_STATE_DIR / POST_NEW, home / STATE_DIR / POST_NEW)
+
+
+def post_new_stranded(env: Mapping[str, str] | None = None) -> Path | None:
+    """The new post-new folder when it is STRANDED (old used, new real and
+    holding something), else None."""
+    return _stranded(POST_NEW, post_new_leaf(env), _home(env) / STATE_DIR / POST_NEW)
+
+
 def log_dir(env: Mapping[str, str] | None = None) -> Path:
     """`$HOME/.sessionkit/mail/log`: where sessionmail's logs go."""
     return _home(env) / LOG_DIR
@@ -511,6 +543,38 @@ def unchecked_why(err: OSError, shown: str = SHOWN_LEGACY_DIR) -> str:
 def template() -> str:
     """The template's text, exactly as a fresh install writes it."""
     return files(__package__).joinpath(TEMPLATE).read_text(encoding="utf-8")
+
+
+LINGER_KEY = "linger"
+LINGER_MAX = 3600
+
+#: Template keys whose default is the template's alone: a new host file
+#: does not copy them, so a later template's value still reaches the host.
+LAYERED_DEFAULTS: tuple[str, ...] = (LINGER_KEY,)
+
+
+def template_value(key: str) -> object:
+    """The packaged template's value for top-level KEY; None when it has none."""
+    try:
+        data = json.loads(template())
+    except ValueError:
+        return None
+    return data.get(key) if isinstance(data, dict) else None
+
+
+def seed() -> bytes:
+    """The template as the body of a new host file, less every key in
+    LAYERED_DEFAULTS; the template's own bytes when it holds none of them."""
+    raw = template().encode("utf-8")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return raw
+    if not isinstance(data, dict) or not any(k in data for k in LAYERED_DEFAULTS):
+        return raw
+    for k in LAYERED_DEFAULTS:
+        data.pop(k, None)
+    return (json.dumps(data) + ("\n" if raw.endswith(b"\n") else "")).encode("utf-8")
 
 
 def schema() -> str:
@@ -1108,6 +1172,7 @@ KEYS: dict[str, Key] = {k.name: k for k in (
     Key("postfix.generator", "SESSIONMAIL_VMAILBOX_GEN"),
     Key("postfix.relay_domain", "SESSIONMAIL_RELAY_DOMAIN", "relay.home"),
     Key("postfix.origin", "SESSIONMAIL_ORIGIN"),
+    Key("postfix.from_domain", "SESSIONMAIL_FROM_DOMAIN"),
     # The host-to-host pull (`python -m sessionmail._puller`). No row names a
     # private value: a required key has no default, and `_puller.config`
     # refuses, naming each one that is unset.
@@ -1495,7 +1560,7 @@ def fresh_body() -> bytes:
     `"host"` pinned to the live short hostname, lowercased (`_host.live`).
     The template itself when the hostname is empty: no pin beats a wrong one."""
     from . import _host
-    body = template().encode("utf-8")
+    body = seed()
     pinned = _host.live()
     return (with_key(body, HOST_KEY, pinned) or body) if pinned else body
 

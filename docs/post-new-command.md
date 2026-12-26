@@ -34,4 +34,11 @@ the new one is left alone. `HOME` alone decides it, never `TMPDIR` or
 `SESSIONMAIL_HOME`: notmuch runs the hook from launchd, postfix and agents
 alike, and all of them must take the same lock.
 
+`message path --post-new` prints that folder, and nothing else, there or
+not yet (`--why` says which of the two it is, on stderr). Run the command
+by hand, for a rebuild say, only while holding a lock on `lock` in it
+(`flock`, exclusive), or the hand run and the hook's run work at once. Ask
+for the folder each time; a copy of the rule above can drift from the
+hook's.
+
 [post-new-hook]: notmuch-settings.md#the-post-new-hook

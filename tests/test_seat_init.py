@@ -28,6 +28,8 @@ from pathlib import Path
 
 import pytest
 
+from _shorttmp import short_tmp
+
 import hostile_git
 from test_sender import EX_OK, EX_REFUSED, bin_dir, env, fake_sendmail, headers_of, root, sender, verifier  # noqa: F401
 
@@ -90,7 +92,8 @@ def tools():
 def git_env(tmp_path, tools):
     """No global or system git config: the scratch repo answers to nothing of the host's."""
     return {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1", "SESSIONMAIL_HOME": str(tmp_path / "smhome")}
+            "GIT_CONFIG_NOSYSTEM": "1", "SESSIONMAIL_HOME": str(tmp_path / "smhome"),
+            "TMPDIR": tempfile.gettempdir()}
 
 
 def keypub(tmp_path: Path, name: str) -> str:
@@ -573,7 +576,7 @@ def test_a_second_run_refuses_and_leaves_the_registry_alone(minted, git_env):
 def seat_agent(minted, env):
     """A scratch ssh-agent holding the minted key: the seat agent's shape
     (design §8, Road 1). The sender sees it through the seam's two names."""
-    d = tempfile.mkdtemp(prefix="sm-seat-", dir="/tmp")         # a short socket path
+    d = short_tmp("sm-seat-")         # a short socket path
     out = subprocess.run(["ssh-agent", "-s", "-a", os.path.join(d, "s")], check=True,
                          capture_output=True, text=True).stdout
     sock = re.search(r"SSH_AUTH_SOCK=([^;]+);", out).group(1)

@@ -712,6 +712,10 @@ def dead_world(tmp_path, no_file, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "jq").symlink_to(_shutil.which("jq"))
+    # The fence runs no `ps`; vmailbox-gen refuses an empty table, so one row, pid 1, no sidecar names it.
+    fake_ps = bin_dir / "ps"
+    fake_ps.write_text("#!/bin/sh\necho '    1 Thu Jan  1 00:00:00 2026'\n")
+    fake_ps.chmod(0o755)
     env = {"HOME": str(tmp_path), "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
            "SESSIONMAIL_ROOT": str(agents.parent),
            "SESSIONMAIL_HOST": "host", "SESSION_SIDECAR_DIR": str(cars),

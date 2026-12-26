@@ -15,6 +15,7 @@ import json
 import os
 import shlex
 from collections.abc import Callable
+import dataclasses
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from importlib import resources
@@ -26,7 +27,7 @@ import tomllib
 
 import click
 
-from . import __version__, _arm, _birth, _injectlog, _layer, _seat, _settings, _why
+from . import __version__, _arm, _birth, _injectlog, _layer, _over, _seat, _settings, _why
 from ._help import CONTEXT_SETTINGS, OrderedGroup, PageCommand, unwrapped
 # SESSIONMAIL_SUBSCRIBE and its birth-time
 # reader moved to `_birth`, the ONE birth path (R5); re-exported here, where
@@ -86,13 +87,6 @@ ORPHAN_PARENT = 1
 
 #: `listen --monitor`: a flag it cannot take with it.
 EX_USAGE = 1
-
-#: `listen`, bare or `--monitor`: this platform has no
-#: kqueue, so the watch cannot be made (`_detect.can_watch()` is False). ONE
-#: plain line naming the platform, said before anything is born, stamped or
-#: mailed, and no traceback. Distinct from 2 (could not look at a box): no
-#: box, here or anywhere, can be watched on this platform.
-EX_UNSUPPORTED = 5
 
 #: The least gap between two stdout lines of a monitor.
 #: Claude Code 2.1.295 meters a plugin monitor's output with a token bucket
@@ -199,33 +193,6 @@ def _deaf_template(key: str) -> str:
 DEAF_MONITOR_MISSING = _deaf_template("deaf_monitor_missing")
 DEAF_MONITOR_ENDED = _deaf_template("deaf_monitor_ended")
 DEAF_NOT_LISTENING = _deaf_template("deaf_not_listening")
-#: A platform where the pager cannot listen (no kqueue): a TEMPLATE,
-#: formatted with {platform} by `cannot_listen_line`. It takes the place of
-#: every not-listening and DEAF line there, and names no arm instruction.
-CANNOT_LISTEN = _HOOK_TEXTS["cannot_listen"]
-
-
-def can_listen() -> bool:
-    """Can a listener run on this platform at all? `_detect.can_watch()`,
-    the one capability check, asked here so that every teller below - the
-    hooks, `pager status`, `pager listen` - asks the same thing."""
-    from . import _detect
-    return _detect.can_watch()
-
-
-def cannot_listen_line(platform: str | None = None) -> str:
-    """The one line said where the pager cannot listen: the platform, by
-    name, and what it is missing."""
-    return " ".join(CANNOT_LISTEN.format(platform=platform or sys.platform).split())
-
-
-def no_listener_line() -> str:
-    """What to say when nothing is listening for this session: the two ways
-    out (`LINE_NO_MONITOR`), or, where no listener can run, the platform
-    line, since both ways out would fail there."""
-    return LINE_NO_MONITOR if can_listen() else cannot_listen_line()
-
-
 #: What `pager status` says instead of "not listening" when claude
 #: is not running for this session yet (`_seat.claude_for` is None) - a
 #: check made before a monitor CAN exist is not deafness. Composed with
@@ -412,7 +379,10 @@ def _diverged() -> list[str]:
         try:
             done = subprocess.run([candidate, "--version"],
                                   capture_output=True, text=True, timeout=5)
-            seen[real] = (done.stdout or "").strip() or "unreadable"
+            version = (done.stdout or "").strip()
+            if version and not version.startswith("pager, version "):
+                continue     # another program: Debian's /usr/bin/pager is `less`
+            seen[real] = version or "unreadable"
         except (OSError, subprocess.TimeoutExpired):
             seen[real] = "unreadable"
     if len(set(seen.values())) <= 1:
@@ -472,6 +442,9 @@ Exit: 0 ok · 2 usage, or could not look (each verb's page has the rest)"""
     cls=PagerGroup,
     context_settings=CONTEXT_SETTINGS,
     epilog=GROUP_EPILOG,
+    # No `-h, --help` row on this page (the message page's way): the reader
+    # is already on it, and the line it frees keeps `mcp` within the first 20.
+    help_row=False,
     options_metavar="",
     subcommand_metavar="<verb> [args]",
 )
@@ -559,7 +532,7 @@ def status(show_all: bool, quiet: bool, new_only: bool, stopped: bool) -> None:
             table.append(_seat._ps_table())
         return table[0]
 
-    nudge = ((new_only or stopped) and _seat.pager_enabled() and can_listen()
+    nudge = ((new_only or stopped) and _seat.pager_enabled()
              and _seat.is_listening(seat, session, ps=ps) is None)
     # "not listening" before claude has started for this session is
     # not deafness - a `session start` context generator (a wake item) runs
@@ -665,12 +638,24 @@ def status(show_all: bool, quiet: bool, new_only: bool, stopped: bool) -> None:
     if not quiet and _magicdns.drop_without_tailnet():
         readings.append(f"suffix: none - {_magicdns.NO_TAILNET}")
 
+    # The linger's state, the line `pager linger` prints, after the next
+    # arrival's line. A failure prints nothing and never changes the exit.
+    linger_line = None
+    if not quiet:
+        try:
+            from . import _linger
+            linger_line = f"{_linger.VERB}: {linger_state(seat, session)}"
+        except Exception:  # noqa: BLE001 - see above
+            linger_line = None
+
     if not lines:
         if not quiet:
             click.echo(f"nothing (box {session}, all quiet)")
             for reading in readings:
                 click.echo(reading, err=True)
             click.echo(next_line, err=True)
+            if linger_line:
+                click.echo(linger_line, err=True)
         ctx.exit(EX_NOTHING)
 
     if not quiet:
@@ -679,6 +664,8 @@ def status(show_all: bool, quiet: bool, new_only: bool, stopped: bool) -> None:
         for reading in readings:
             click.echo(reading, err=True)
         click.echo(next_line, err=True)
+        if linger_line:
+            click.echo(linger_line, err=True)
     ctx.exit(EX_PAGE)
 
 
@@ -741,6 +728,22 @@ def required_status_line(seat, session: str,
     return line
 
 
+def over_status_line(seat, session: str) -> str:
+    """`pager status`'s `over:` line: whether a `mouth say --over` may end
+    the turn (`_over`), the source that decided it, and every setting that
+    was there and was ignored. Never raises."""
+    try:
+        sw = _over.switch(seat, session)
+    except Exception as exc:  # noqa: BLE001 - a status line never costs the exit code
+        return f"over: off (the switch could not be read - {exc!r})"
+    line = f"over: {'on' if sw.on else 'off'} ({sw.source})"
+    if sw.on:
+        line += " - a `mouth say --over` alone in its batch may end the turn"
+    for why in sw.ignored:
+        line += f"; {why}"
+    return line
+
+
 def today_status_line(seat, session: str, today: "str | None" = None) -> "str | None":
     """`pager status`'s `today:`
     line - this session's injections today, their estimated tokens, the
@@ -789,15 +792,13 @@ def status_readings(seat, session: str, ps=None) -> list[str]:
     nothing at all listens for this session and the pager is on - the (l5)
     sentence: the monitor can only start at launch, and the two ways out."""
     out = [monitor_status_line(seat, session, ps=ps), required_status_line(seat, session, ps=ps),
-           frozen_status_line(session)]
+           frozen_status_line(session), over_status_line(seat, session)]
     today = today_status_line(seat, session)
     if today:
         out.append(today)
     if (_seat.pager_enabled() and session not in ("", "-")
             and _seat.is_listening(seat, session, ps=ps) is None):
-        # Where no listener can run, the two ways out are no way out: the
-        # platform line takes the sentence's place.
-        out.append(f"pager: {LINE_NO_MONITOR}" if can_listen() else cannot_listen_line())
+        out.append(f"pager: {LINE_NO_MONITOR}")
     return out
 
 
@@ -820,6 +821,45 @@ RIDE_TAG = "mail"
 HEARD_TAG = "heard"
 #: The word an UNVERIFIED voice mail's heard line carries after the tag.
 UNVERIFIED_TAG = "UNVERIFIED"
+
+
+#: The reasons a ride-along's `seen` mark carries (pager fix 2). A line
+#: given: RIDE_REASON (what every given entry said before). Folded into a
+#: count line: RIDE_COUNTED_REASON. A twin of a copy given: RIDE_DUP_REASON
+#: and the copy's file name. Each starts `ride-along`, as every reader of
+#: these marks (the banner's `given` line) expects. A mail this session sent
+#: itself gets NO mark (pager fix 5): it was never given.
+RIDE_REASON = "ride-along"
+RIDE_COUNTED_REASON = "ride-along counted"
+RIDE_DUP_REASON = "ride-along dup"
+#: What `_ride_given` says of a Message-ID: its line was given, or it was
+#: only counted.
+RIDE_SHOWN, RIDE_COUNTED = "shown", "counted"
+
+
+def _ride_given(events: list) -> dict[str, str]:
+    """Message-ID -> RIDE_SHOWN or RIDE_COUNTED, from this session's marks
+    EVENTS: what an earlier ride-along did with a copy of it. A line given
+    once is RIDE_SHOWN for good; a twin's mark says nothing (its copy's mark
+    speaks for it). Marks written before fix 2 say `ride-along` for a
+    counted entry too, so they read as shown."""
+    out: dict[str, str] = {}
+    for m in events:
+        if m.mark != "seen" or not m.reason.startswith(RIDE_REASON):
+            continue
+        if m.reason.startswith(RIDE_DUP_REASON):
+            continue
+        if m.reason.startswith(RIDE_COUNTED_REASON):
+            out.setdefault(m.message_id, RIDE_COUNTED)
+        else:
+            out[m.message_id] = RIDE_SHOWN
+    return out
+
+
+def _rides_out(verdict) -> bool:
+    """A turn classed `out` that rides: the seat stepped right out, so it is
+    filed as an own send is, with no line and no mark, where it was delivered."""
+    return getattr(verdict, "linger", None) == "out" and verdict.action == "ride"
 
 
 def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
@@ -871,25 +911,63 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
         me = listener_me(seat, session) if layers is not None else None
     except Exception:  # noqa: BLE001 - no $me: no actions, every line still given
         layers = me = None
+    # The linger seam, made once for every entry below; with no seat or no
+    # session id there is no log to keep, and no turn is classed.
+    linger = (linger_seam(seat, session, me)
+              if me is not None and seat is not None and session not in ("", "-") else None)
 
     # 5.3: a line carries the verdict
     # that APPLIED - the one the listener recorded when it judged the mail -
     # never a re-judge by the rules as they are now. Only a mail no one has
     # judged yet (no listener ran) is judged here, and that verdict is
     # recorded in its turn, so `pager why` can answer for it too.
+    #
+    # Pager fix 2: a verdict is read for the COPY first (Message-ID and file
+    # name), since two copies of one mail, one per subscribed address, are
+    # judged apart; then, for a record written before records named their
+    # file, by Message-ID as before. A copy whose twin alone was recorded is
+    # judged here: the twin's verdict is not its own.
     try:
-        recorded = latest_verdicts(seat, session)
+        recorded, recorded_copy = latest_verdicts_by_copy(seat, session)
     except Exception:  # noqa: BLE001 - no record read: judge as before
-        recorded = {}
+        recorded, recorded_copy = {}, {}
+
+    # Entry name -> did its verdict wake the seat. A line that woke the
+    # seat is never folded into a count line: it is printed by its own
+    # view, whatever else came for its address (a wake prompt that held
+    # only "5 for heard+airpods" cost the seat two calls to find the line
+    # that woke it). Decided by the VERDICT (`WAKE_ACTIONS`), never by the text a line
+    # shows: an unjudged mail shows no action and still wakes. With no
+    # verdict at all (no rules read, none recorded) it fails toward waking,
+    # as the listener does when it cannot read the rules.
+    woke: dict[str, bool] = {}
+    # Entry names whose verdict says this session sent the mail itself
+    # (OWN_LAYER): filed as given, with no line and no characters.
+    own: set[str] = set()
 
     def action_of(entry, mid: str) -> str:
-        if mid and mid in recorded:
-            return action_text(verdict_of(recorded[mid]))
+        record = recorded_copy.get((mid, entry.name)) if mid else None
+        if record is None and mid in recorded and not recorded[mid].get("file"):
+            record = recorded[mid]
+        if record is not None:
+            verdict = verdict_of(record)
+            woke[entry.name] = verdict.action in WAKE_ACTIONS
+            if verdict.layer == OWN_LAYER or _rides_out(verdict):
+                own.add(entry.name)
+            return action_text(verdict)
         if layers is None:
+            woke[entry.name] = True
             return ""
-        verdict = arrival_verdict(entry.path, layers, me, session=session)
-        record_verdict(seat, session, mid, verdict, RIDE_BY, layers=layers)
+        verdict = arrival_verdict(entry.path, layers, me, session=session, linger=linger)
+        record_verdict(seat, session, mid, verdict, RIDE_BY, layers=layers, name=entry.name)
+        woke[entry.name] = verdict is None or verdict.action in WAKE_ACTIONS
+        if verdict is not None and (verdict.layer == OWN_LAYER or _rides_out(verdict)):
+            own.add(entry.name)
         return action_text(verdict)
+
+    def counted(entry) -> bool:
+        """May ENTRY be folded into a count line? Only if it did not wake."""
+        return not woke.get(entry.name, True)
     if emit is None:
         def emit(lines: list[str]) -> None:
             if not quiet:
@@ -903,6 +981,8 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
         taken = _seat.take_queue(seat, session, os.getpid())
     except OSError as exc:
         click.echo(f"pager status: could not look: queue: {exc}", err=True)
+        if ride is not None:
+            ride.looked = False          # it cannot say it gave nothing: no say ends the turn
         if owned:
             return []
         ctx.exit(EX_COULD_NOT_LOOK)
@@ -933,6 +1013,17 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
     # whether it got a line of its own or was counted into one. Coalescing
     # is a way of SAYING, never a way of skipping.
     shown: list = []
+    # Pager fix 5: a mail this session sent itself, handed back by a store
+    # it files to or by its own `+memory` (60% of the mail text one seat was
+    # given in a morning, and one wake). The seat holds every word of it, so
+    # it is filed with no line, no characters and NO MARK (inject-log view
+    # `own`), and never counted. No mark, because it was never given: every
+    # reader of a `seen` takes it for a giving (`_ride_given`, the listener's
+    # never-twice `given_since`, the reminder's `Quiet.seen`, `given_lines`,
+    # the not-done count), so a mark would file as a twin, or keep from
+    # paging, a copy of the same Message-ID that the session is meant to get:
+    # one through its own address, or a forged own send's victim.
+    own_sends: list[tuple["_seat.QueueEntry", str]] = []
     for e in taken.entries:
         try:
             parsed = _maildir.parse(e.path, 0, True)
@@ -943,7 +1034,11 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
             if not marks[mid] & {"seen", "read"}:
                 unlined.append((e, parsed, mid))     # F4c: never shown to this session
             continue                     # terminal for the seat: filed, not shown
-        shown.append((e, parsed, mid, action_of(e, mid)))
+        action = action_of(e, mid)
+        if e.name in own:
+            own_sends.append((e, mid))
+            continue
+        shown.append((e, parsed, mid, action))
 
     # 3.3: supersede, mirroring `message list` (which hides
     # every message another one in the box supersedes). When one ride-along
@@ -959,6 +1054,52 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
     if superseded:
         shown = [s for s in shown if not (s[2] and s[2] in replaced)]
 
+    # Pager fix 2 (one copy per Message-ID): the ears address a turn To
+    # heard+room, Cc heard+airpods, so a seat subscribed to both holds two
+    # files of one Message-ID, and each was printed with its own fence (105
+    # lines twice in one morning seat, 30% of its hook text). One copy is
+    # given: the one whose verdict woke the seat, else the first. The others
+    # are TWINS: filed as given (`seen`, reason `ride-along dup of NAME`,
+    # view `dup`), no line, no characters. Across scoops, from this
+    # session's marks: a Message-ID whose line was given before is a twin
+    # now; one that was only counted is given again when this copy woke the
+    # seat (else fix 2 would undo fix 1). Message-ID only, never a subject
+    # or a body: an entry with no Message-ID is never a twin.
+    before = _ride_given(events)
+    twins: list[tuple[_seat.QueueEntry, str]] = []
+    again: list[tuple[_seat.QueueEntry, str]] = []
+    first: dict[str, int] = {}
+    kept: list = []
+    for item in shown:
+        e, mid = item[0], item[2]
+        if not mid:
+            kept.append(item)
+            continue
+        # A RECOVERED entry is never a twin of the past: its dead scoop wrote
+        # the marks, but nobody can know its output reached the model, so it
+        # fails toward showing.
+        earlier = None if e.recovered else before.get(mid)
+        if earlier == RIDE_SHOWN or (earlier == RIDE_COUNTED and counted(e)):
+            again.append((e, mid))
+            continue
+        if mid not in first:
+            first[mid] = len(kept)
+            kept.append(item)
+            continue
+        i = first[mid]
+        if not counted(e) and counted(kept[i][0]):
+            twins.append((kept[i][0], mid))
+            kept[i] = item               # the copy that woke, at the first copy's place
+        else:
+            twins.append((e, mid))
+    shown = kept
+    copy_of = {mid: kept[i][0].name for mid, i in first.items()}
+
+    # Every line that woke the seat first, in arrival order, then the rest
+    # and their counts, in arrival order: the postcard, then the envelopes.
+    # A stable sort; nothing is dropped.
+    shown.sort(key=lambda s: counted(s[0]))
+
     # specs/pager: "Counts SHALL coalesce per address across a burst, not be
     # emitted per message." A bridge writes a seat every chunk of a call -
     # 14 in five minutes, measured on one seat's box - and one line each turns a
@@ -969,6 +1110,10 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
     # NO sender filter and NO subject filter is used to decide this - only
     # how many arrived for one address. A filter would fix the one bridge
     # that bit us and leave every other one armed.
+    #
+    # Only what did not wake is counted (`counted`): a line whose verdict
+    # woke the seat is printed by its own view, always, and is not one of
+    # the N.
     threshold = group_after()
     # The boxes a cut line's row is found in, resolved at most once and only
     # when a line needs a pointer: this runs on every tool batch, and
@@ -990,20 +1135,31 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
         budget = _views.Budget()
     burst: dict[str, int] = {}
     actions: dict[str, dict[str, int]] = {}
-    for _e, parsed, _mid, action in shown:
+    for e, parsed, _mid, action in shown:
+        if not counted(e):
+            continue                     # a line that woke the seat is never counted
         key = _maildir.original_to_key(parsed.original_to if parsed else "")
         burst[key] = burst.get(key, 0) + 1
         if action:
             tally = actions.setdefault(key, {})
             tally[action] = tally.get(action, 0) + 1
     coalesced = {k for k, n in burst.items() if n >= threshold}
+    # The entries folded into a count line: their `seen` mark says so
+    # (RIDE_COUNTED_REASON), so a later copy that woke the seat is still
+    # given (pager fix 2).
+    folded: set[str] = set()
+    # The addresses that also have a line of their own in this scoop: their
+    # count says `more`, as it counts only what was not shown.
+    own_line = {_maildir.original_to_key(parsed.original_to if parsed else "")
+                for e, parsed, _mid, _action in shown if not counted(e)}
     emitted: set[str] = set()
     for e, parsed, mid, action in shown:
         key = _maildir.original_to_key(parsed.original_to if parsed else "")
-        if key in coalesced:
+        if key in coalesced and counted(e):
             if key in emitted:
                 # Counted into a line already out, ahead of anything held:
                 # said, so given, held or not.
+                folded.add(e.name)
                 given.append((e, mid, ()))
                 items.append(_injectlog.item(mid, kind="mail", view="count", given=0,
                                              in_mail=None, cut=True))
@@ -1017,7 +1173,8 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
             # reader to skim the slot.
             who = key or "(no X-Original-To)"
             tally = ", ".join(f"{a} {n}" for a, n in actions.get(key, {}).items())
-            line = (f"[{RIDE_TAG}] {burst[key]:,} for {who}"
+            more = " more" if key in own_line else ""
+            line = (f"[{RIDE_TAG}] {burst[key]:,}{more} for {who}"
                     f" - `message list` to see them" + (f" ({tally})" if tally else ""))
             if room is not None and used + _cost([line]) > room - SCOOP_TAIL_RESERVE:
                 held.append(e)           # F1: the burst's line does not fit
@@ -1025,6 +1182,7 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
             emitted.add(key)
             used += _cost([line])
             lines.append(line)
+            folded.add(e.name)
             given.append((e, mid, ()))
             # The count line is the burst's FIRST mail's in the
             # emitted string; the rest are counted into it (given 0). No
@@ -1060,7 +1218,7 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
             cost = _cost(entry_lines)
             if room is not None and used + cost > room - SCOOP_TAIL_RESERVE:
                 budget = before
-                if v is not None and v.voice and cost > whole_room:
+                if v is not None and (v.voice or v.unverified) and cost > whole_room:
                     # A turn is never cut, and no hook can carry this
                     # one whole. Said by pointer, NOT given (no mark); its
                     # link is filed, so it is never retaken or re-said.
@@ -1081,9 +1239,15 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
             lines.extend(entry_lines)
             given.append((e, mid, earned))
             items.append(_ride_item(mid, v, entry_lines, admitted))
-            if admitted and v is not None and not v.voice and v.cut:
+            if admitted and v is not None and not (v.voice or v.unverified) and v.cut:
                 text_capped = True       # a mail's text view stops at TEXT_CAP
 
+    for _e, mid in twins + again:
+        items.append(_injectlog.item(mid, kind="mail", view="dup", given=0,
+                                     in_mail=None, cut=True))
+    for _e, mid in own_sends:
+        items.append(_injectlog.item(mid, kind="mail", view="own", given=0,
+                                     in_mail=None, cut=True))
     over = budget.line(RIDE_TAG) if budget is not None else None
     if over:
         lines.append(over)
@@ -1134,12 +1298,19 @@ def _scoop(ctx: click.Context, seat: "_seat.Seat", session: str,
     stamp = now.isoformat(timespec="seconds")
     for e, mid, earned in given:
         if mid:
-            reason = "ride-along" + (f" recovered from {e.recovered}" if e.recovered else "")
+            reason = (RIDE_COUNTED_REASON if e.name in folded else RIDE_REASON) + (
+                f" recovered from {e.recovered}" if e.recovered else "")
             _seat.write_mark(seat, mid, "seen", session, stamp, reason)
             for mark, why in earned:
                 _seat.write_mark(seat, mid, mark, session, stamp, why)
     for e, mid in superseded:
         _seat.write_mark(seat, mid, "seen", session, stamp, SUPERSEDED_REASON)
+    for _e, mid in twins:
+        _seat.write_mark(seat, mid, "seen", session, stamp,
+                         f"{RIDE_DUP_REASON} of {copy_of.get(mid, '?')}")
+    for _e, mid in again:
+        _seat.write_mark(seat, mid, "seen", session, stamp,
+                         f"{RIDE_DUP_REASON} of a copy given before")
     if unlined:
         _record_unlined(seat, session, stamp, unlined)
     if held:
@@ -1311,9 +1482,10 @@ def _arrival_ms(entries: list, now: float | None = None) -> "int | None":
 def _voice_pointer_line(chars: int, pointer: str) -> str:
     """A trusted voice turn too long for any hook. N13 rules a
     turn is given WHOLE or not at all, so it is not given: this line says
-    so, and where to read it whole."""
+    so, and the one command that reads it whole (pager fix 4: `--full`)."""
+    from . import _voice
     return (f"[{HEARD_TAG}] {chars:,} characters - too long to carry whole in a hook, "
-            f"not given: `message read {pointer}` to read it whole")
+            f"not given: `{_voice.READ_ALL} {pointer}` to read it whole")
 
 
 def _subject_shown(parsed) -> str:
@@ -1959,6 +2131,15 @@ def _ride_fresh(seat: "_seat.Seat | None", session: str, now: float | None = Non
 
 
 #: The monitor line's tail, by the ride-along's state.
+#: CARRIED: the page's verdict carries, its stamp is written, and the wake
+#: turn's prompt hook is on (`_prompt_hook_on`): that turn's ride-along puts
+#: the mail in the wake prompt itself (on one day's seat, 580 of 586 carried
+#: wakes). It keeps a door: a page that lands in a turn already running (a
+#: page 2 to 3 s before it started the turn) has no prompt hook, and its
+#: mail comes on the next tool call (the other 6). Never false either way.
+MONITOR_TAIL_CARRIED = "It is below; if not, it rides on your next tool call"
+#: The same, for more than one mail.
+MONITOR_TAIL_CARRIED_MANY = "They are below; if not, they ride on your next tool call"
 MONITOR_TAIL_FRESH = ("They ride along on your next tool call; if not: "
                       "message list --unread")
 MONITOR_TAIL_STALE = ("Nothing is scooping for this session: "
@@ -2017,7 +2198,8 @@ def reminder_line(count: int, state: str) -> str:
 def _monitor_count_line(entries: list, verdicts: "dict[str, rules.Verdict | None]",
                         promoted: "set[str] | frozenset[str]" = frozenset(),
                         fresh: bool = True,
-                        reminders: "dict[str, bool] | None" = None) -> str:
+                        reminders: "dict[str, bool] | None" = None,
+                        carried: bool = False) -> str:
     """The monitor's line with NO mail named: the count, by the address each
     mail was sent TO, and what woke it. The fallback when no waiting mail
     can be read (`monitor_notice`), and the bytes the line had before it
@@ -2042,7 +2224,7 @@ def _monitor_count_line(entries: list, verdicts: "dict[str, rules.Verdict | None
         parts.append(f"+{len(by) - GROUP_LINES_MAX} more")
     woke = _woke(entries, verdicts, promoted)
     middle = ", ".join(parts) + (f"; woke: {'; '.join(woke)}" if woke else "")
-    head, tail = _monitor_head_tail(count, rem, fresh)
+    head, tail = _monitor_head_tail(count, rem, fresh, carried)
     middle = " ".join(middle.split())
     room = MONITOR_LINE_MAX - len(head) - len(tail) - len(" (). ")
     if len(middle) > room:
@@ -2058,11 +2240,15 @@ def _woke(entries: list, verdicts: "dict[str, rules.Verdict | None]",
                       [a.name in promoted for a in entries])]
 
 
-def _monitor_head_tail(count: int, rem: "dict[str, bool]", fresh: bool) -> tuple[str, str]:
+def _monitor_head_tail(count: int, rem: "dict[str, bool]", fresh: bool,
+                       carried: bool = False) -> tuple[str, str]:
     """The monitor line's head (the count, and the reminder clause) and its
-    tail (where the mail is), by the ride-along's state and REM."""
+    tail (where the mail is), by the ride-along's state and REM. CARRIED:
+    the wake turn's prompt hook gives the mail (MONITOR_TAIL_CARRIED)."""
     head = f"pager: {count} message{'' if count == 1 else 's'} waiting"
-    tail = MONITOR_TAIL_FRESH if fresh else MONITOR_TAIL_STALE
+    carried_tail = MONITOR_TAIL_CARRIED if count == 1 else MONITOR_TAIL_CARRIED_MANY
+    tail = (carried_tail if carried
+            else MONITOR_TAIL_FRESH if fresh else MONITOR_TAIL_STALE)
     if rem:
         state = reminder_state(rem)
         if len(rem) == count:
@@ -2167,7 +2353,8 @@ def monitor_notice(entries: list, verdicts: "dict[str, rules.Verdict | None]",
                    fresh: bool = True,
                    reminders: "dict[str, bool] | None" = None,
                    session: str = "",
-                   signed: "Callable[[Path], object] | None" = None) -> MonitorNotice:
+                   signed: "Callable[[Path], object] | None" = None,
+                   carried: bool = False) -> MonitorNotice:
     """THE MONITOR'S PAGE, one line: the count, then WHO wrote the newest
     waiting mail and WHAT about, who it was for when that was not this
     session, and what woke it. Never a body, never a re-arm (there is
@@ -2180,7 +2367,8 @@ def monitor_notice(entries: list, verdicts: "dict[str, rules.Verdict | None]",
         pager: 3 messages waiting, newest from <local>: "<subject>" (2 more, from a, b; to <box> 2, you 1; woke: ...). <tail>
 
     The count head and the tail are today's, reminders included
-    (`_monitor_head_tail`). The sender is the address's local part, never
+    (`_monitor_head_tail`); CARRIED says the wake turn's prompt hook gives
+    the mail, so the tail says it is below. The sender is the address's local part, never
     the display name, which is outside the signature; the subject is
     quoted, so a sender's words never read as the pager's. Both come from
     the ride-along's own renderer (`_who_what`): no control character
@@ -2210,7 +2398,8 @@ def monitor_notice(entries: list, verdicts: "dict[str, rules.Verdict | None]",
     rem = {a.name: reminders[a.name] for a in entries if reminders and a.name in reminders}
 
     def fallback() -> MonitorNotice:
-        return MonitorNotice(_monitor_count_line(entries, verdicts, promoted, fresh, reminders))
+        return MonitorNotice(_monitor_count_line(entries, verdicts, promoted, fresh, reminders,
+                                                 carried))
 
     if not entries:
         return fallback()
@@ -2267,7 +2456,7 @@ def monitor_notice(entries: list, verdicts: "dict[str, rules.Verdict | None]",
     if woke := _woke(entries, verdicts, promoted):
         clauses.append(f"woke: {'; '.join(woke)}")
     middle = " ".join("; ".join(clauses).split())
-    head, tail = _monitor_head_tail(count, rem, fresh)
+    head, tail = _monitor_head_tail(count, rem, fresh, carried)
 
     def naming(subj: str) -> str:
         if voice:
@@ -2296,10 +2485,11 @@ def monitor_line(entries: list, verdicts: "dict[str, rules.Verdict | None]",
                  fresh: bool = True,
                  reminders: "dict[str, bool] | None" = None,
                  session: str = "",
-                 signed: "Callable[[Path], object] | None" = None) -> str:
+                 signed: "Callable[[Path], object] | None" = None,
+                 carried: bool = False) -> str:
     """THE MONITOR'S PAGE, one line: `monitor_notice`'s line."""
     return monitor_notice(entries, verdicts, promoted, fresh, reminders, session,
-                          signed).line
+                          signed, carried).line
 
 
 def deaf_line(why: str) -> str:
@@ -2434,8 +2624,7 @@ has waited 60 s without riding along on a tool call."""
   MAIL: your box when there is no session
 
 Exit: 0 paged · 1 usage · 2 could not look · 3 already listening
-  0 too when the pager monitor already hears for this session
-  5 this platform has no kqueue, so the pager cannot listen here""",
+  0 too when the pager monitor already hears for this session""",
 )
 # BOX and --timeout are still HONOURED, but the help no longer
 # names them. --timeout is retired, but taskmaster still calls it, so it
@@ -2544,22 +2733,6 @@ def _listen(box: str | None, timeout: float | None, quiet: bool,
             monitor.say(monitor_off_line(switch))
             ctx.exit(EX_MONITOR_OFF)
             return
-
-    if not _detect.can_watch():
-        # No kqueue on this platform: no wait can be made, so refuse ONCE,
-        # here, before anything is born, stamped or mailed - a refused
-        # listen leaves no `listening` or `monitor-armed` stamp claiming it
-        # listens. A monitor says it on stdout, the one channel the seat
-        # hears (Claude Code does not restart it, so it is said once); a
-        # bare listen on stderr. No DEAF line and no "listen again": it
-        # cannot work here, so nothing tells the seat to retry.
-        line = cannot_listen_line()
-        if monitor is not None:
-            monitor.say(line)
-        else:
-            click.echo(line, err=True)
-        ctx.exit(EX_UNSUPPORTED)
-        return
 
     if parent == ORPHAN_PARENT:
         # Gone before even this line: an orphan already. Nothing is born,
@@ -2824,6 +2997,9 @@ def _listen(box: str | None, timeout: float | None, quiet: bool,
     # Whose secret proves a Pager-Note here: this session's. No
     # session, no secret - and no confirmation was ever sent to this box.
     note_session = session if has_session else ""
+    # The linger seam, made once for the three judgements below. With no seat
+    # or no session id there is no log to keep: no turn is classed.
+    linger = linger_seam(seat, session, me) if seat is not None and has_session else None
 
     def muted() -> bool:
         # This session's `off` stamp,
@@ -2966,7 +3142,7 @@ def _listen(box: str | None, timeout: float | None, quiet: bool,
         else:
             click.echo("  queue      : NONE - no session id and no seat, so nothing to key "
                        "a queue on: paging on the box's own new/", err=True)
-        click.echo(f"  poll       : every {interval:g}s behind the watch (kqueue on new/)",
+        click.echo(f"  poll       : every {interval:g}s behind the watch ({_detect.how()})",
                    err=True)
         if monitor is not None:
             click.echo(f"  monitor    : ONE stdout line per page, at least {monitor.spacing:g}s "
@@ -3150,6 +3326,7 @@ def _listen(box: str | None, timeout: float | None, quiet: bool,
                else f"pager wake ({named} T={t_now:g}s)")
         pages[0] += 1                    # the exit row's `pages`
         paged_by = ""
+        carried = False                  # the carry stamp is written for this page
         if not quiet:
             if urgent:
                 paged_by = (f"pager listen: paged at once by an honoured urgent (T=0s; "
@@ -3210,6 +3387,7 @@ def _listen(box: str | None, timeout: float | None, quiet: bool,
             if any(getattr(verdicts.get(a.name), "carry", False) for a in entries):
                 try:
                     _seat.write_carry(seat, session)
+                    carried = True
                 except (OSError, _seat.NoIdentity) as exc:
                     log_error("carry stamp", exc)  # no carry: the re-arm's ride-along brings it
             # ONE WAKE PER BURST: remember which addresses this wake covered,
@@ -3226,12 +3404,16 @@ def _listen(box: str | None, timeout: float | None, quiet: bool,
             # records - the line starts the wake turn, whose UserPromptSubmit
             # claims the carry stamp, so the stamp must already be there.
             # Then back to the wait: no exit, nothing to re-arm.
+            # The tail says the mail is below only when the wake turn's
+            # prompt hook will put it there: the stamp is written and the
+            # hook is on. Else it names where to look, as before.
             notice = monitor_notice(entries, verdicts, promoted,
                                     fresh=_ride_fresh(seat, session)
                                     if has_session else False,
                                     reminders=reminders,
                                     session=session if has_session else "",
-                                    signed=seam)
+                                    signed=seam,
+                                    carried=carried and has_session and _prompt_hook_on())
             monitor.say(notice.line,
                         items=_page_items(entries, named=notice.named, given=notice.given),
                         ms=_arrival_ms(entries))
@@ -3295,7 +3477,8 @@ def _listen(box: str | None, timeout: float | None, quiet: bool,
                     if n not in early:
                         v = arrival_verdict(box_path / "new" / n, live, me,
                                             session=note_session,
-                                            signed=seam(box_path / "new" / n))
+                                            signed=seam(box_path / "new" / n),
+                                            linger=linger)
                         if v is None:
                             continue
                         early[n] = v
@@ -3345,14 +3528,15 @@ def _listen(box: str | None, timeout: float | None, quiet: bool,
                 # ride meaning ride.
                 verdicts = {a.name: early.get(a.name)
                             or arrival_verdict(a.path, live, me, session=note_session,
-                                               signed=seam(a.path))
+                                               signed=seam(a.path), linger=linger)
                             for a in fresh}
                 promoted = {n for n, v in verdicts.items() if promotes(v)}
                 # 5.3: each verdict is recorded where the marks live, keyed
                 # by Message-ID, so `pager why` answers after the fact.
                 for a in fresh:
                     record_verdict(seat, session, a.message_id, verdicts[a.name],
-                                   LISTEN_BY, promoted=a.name in promoted, layers=live.last)
+                                   LISTEN_BY, promoted=a.name in promoted, layers=live.last,
+                                   name=a.name)
                 waking = [a for a in fresh
                           if verdicts[a.name] is not None
                           and (verdicts[a.name].action in WAKE_ACTIONS
@@ -3421,13 +3605,13 @@ def _listen(box: str | None, timeout: float | None, quiet: bool,
                     continue
                 if name not in judged:
                     verdict = arrival_verdict(path, live, me, session=note_session,
-                                              signed=seam(path))
+                                              signed=seam(path), linger=linger)
                     if verdict is None:
                         continue           # scooped before it could be judged
                     judged[name] = verdict
                     # 5.3: recorded as it was decided (see `record_verdict`).
                     record_verdict(seat, session, mids[name], verdict, LISTEN_BY,
-                                   layers=live.last)
+                                   layers=live.last, name=name)
                 if judged[name].action not in WAKE_ACTIONS:
                     # RIDE ONLY: it never pages, and it is not part of the
                     # age that decides a page. It stays in the queue, and the
@@ -3572,6 +3756,11 @@ def listener_me(seat: "_seat.Seat | None", session: str) -> "rules.Me":
 #: say them, and re-exported here.
 NOTE_LAYER = _why.NOTE_LAYER
 UNJUDGED = _why.UNJUDGED
+OWN_LAYER = _why.OWN_LAYER
+
+#: How many characters of its session id a send writes in X-Session-From
+#: (`_sender`): the reading session compares that many of its own.
+SESSION_FROM_CHARS = 8
 
 
 def _note_verdict() -> "rules.Verdict":
@@ -3582,6 +3771,41 @@ def _note_verdict() -> "rules.Verdict":
 def _unjudged() -> "rules.Verdict":
     from . import rules
     return rules.Verdict("wake", None, UNJUDGED, None)
+
+
+def _own_verdict() -> "rules.Verdict":
+    from . import rules
+    return rules.Verdict("ride", None, OWN_LAYER, None)
+
+
+def own_send(facts: "rules.Facts", me: "rules.Me", session: str) -> bool:
+    """Did SESSION send the mail FACTS describes, and get it back through an
+    address other than its own? Then the seat already holds every word of it:
+    a store it files to, or its own `+memory`, hands it back, and giving it
+    again costs a wake or a ride for nothing.
+
+    All three must hold, so anything in doubt is judged by the rules:
+
+    - X-Session-From is SESSION's (its first SESSION_FROM_CHARS). Not the
+      seat alone: a predecessor and its heir share a seat, and the mail one
+      sends the other must reach it.
+    - The From is this seat's or this session's (`Me.owns`).
+    - It did not come through SESSION's own address. A mail a session sends
+      to itself is one it means to get back (a note to itself, a timer).
+
+    Both headers can be forged, but a forgery can hide only a mail that
+    names this seat as its sender and this session as its writer: never one
+    from anyone else. With no SESSION, nothing is an own send."""
+    if not session:
+        return False
+    sent = (facts.header("x-session-from") or "").strip()
+    if not sent or sent != session[:SESSION_FROM_CHARS]:
+        return False
+    sender = facts.sender()
+    if not sender or not me.owns(sender):
+        return False
+    own = session.strip().lower()
+    return not any(r.strip().lower().split("@", 1)[0] == own for r in facts.recipients())
 
 
 def _may_be_note(head: bytes) -> bool:
@@ -3598,9 +3822,49 @@ def _may_be_note(head: bytes) -> bool:
     return PAGER_NOTE.lower().encode("ascii") + b":" in head.lower()
 
 
+def linger_seam(seat: "_seat.Seat | None", session: str, me: "rules.Me",
+                *, env: "dict[str, str] | None" = None):
+    """The function `judge_head` calls with a mail's FACTS: `(facts, window)`,
+    with `facts.linger` set to the voice turn's class and WINDOW the fold's
+    `_linger.Window`; `(facts, None)`, writing nothing, for a plain mail, a
+    mail with no Message-ID, or a voice mail that is no timed turn.
+
+    The turn is logged at `_seat.linger_path` BEFORE it is folded, once per
+    Message-ID: a second copy folds the LOGGED turn, whatever its own headers
+    say, and writes nothing. The setting is read at each call. Never raises:
+    on any failure the mail is judged as it would be with no seam."""
+    from . import _linger, _voice
+
+    def seam(facts):
+        try:
+            if facts.voice == _voice.PLAIN or not facts.headers.get("message-id"):
+                return facts, None
+            turn = _linger.turn_of(facts.headers, me)
+            if turn is None:
+                return facts, None
+            path = _seat.linger_path(seat, session)
+            turns, closes = _linger.read(path)
+            logged = next((t for t in turns if t.id == turn.id), None)
+            if logged is None:
+                _seat.make_dir(path.parent, session)
+                _linger.append(path, _linger.turn_line(turn))
+                turns.append(turn)
+            else:
+                turn = logged
+            seconds = _seat.linger(seat, session, env).seconds
+            turns, closes = _linger.recent(turns, closes, turn.start)
+            window = _linger.fold(turns, closes, turn, seconds,
+                                  tz=datetime.now().astimezone().tzinfo)
+            return dataclasses.replace(facts, linger=window.cls), window
+        except Exception:  # noqa: BLE001 - see the docstring
+            return facts, None
+    return seam
+
+
 def judge_head(head: bytes, layers, me: "rules.Me", arrived: datetime,
                *, mail: bytes, session: str = "",
-               signed: "Callable[..., bool] | None" = None) -> "rules.Verdict":
+               signed: "Callable[..., bool] | None" = None,
+               linger=None) -> "rules.Verdict":
     """The verdict for one mail's header block HEAD (tasks 4.1, 4.2).
 
     The pager's OWN confirmation rides, and the rules never see it: A7,
@@ -3619,17 +3883,35 @@ def judge_head(head: bytes, layers, me: "rules.Me", arrived: datetime,
     genuine note passed. A caller with only a header block must say so by
     passing it as MAIL, and then owns what that proves. SIGNED is the
     keeper-signature verdict seam over the whole file (`_voice.signed_file`):
-    without it a voice mail is UNVERIFIED, so its calls are clamped."""
+    without it a voice mail is UNVERIFIED, so its calls are clamped.
+
+    A mail SESSION sent itself (`own_send`) rides as OWN_LAYER, before the
+    rules too, so not even a `wake!` pages on it, and the ride-along files
+    it with no line.
+
+    LINGER is the linger seam (`linger_seam`), called after the own-send
+    test and before the rules: its class is a fact `linger:` reads, and the
+    verdict carries the class and its why. None: no turn is classed."""
     from . import rules
     if genuine_note(mail, session, arrived) is not None:
         return _note_verdict()
+    facts = rules.Facts.from_bytes(head, signed=signed)
+    if own_send(facts, me, session):
+        return _own_verdict()
+    window = None
+    if linger is not None:
+        facts, window = linger(facts)
     if isinstance(layers, rules.LiveLayers):
         layers = layers.current()
-    return rules.judge(rules.Facts.from_bytes(head, signed=signed), layers, me, arrived)
+    verdict = rules.judge(facts, layers, me, arrived)
+    if window is not None:
+        verdict = dataclasses.replace(verdict, linger=window.cls, linger_why=window.why)
+    return verdict
 
 
 def arrival_verdict(path: Path, layers, me: "rules.Me",
-                    *, session: str = "", signed=None) -> "rules.Verdict | None":
+                    *, session: str = "", signed=None,
+                    linger=None) -> "rules.Verdict | None":
     """Tasks 4.1: the verdict for the mail at PATH, by `judge_head` over its
     headers, at its ARRIVAL time (the inode's mtime: the only clock a focus
     mode's end is checked by, 3.3).
@@ -3642,7 +3924,7 @@ def arrival_verdict(path: Path, layers, me: "rules.Me",
     SESSION is whose secret proves a note; empty, none is genuine.
     SIGNED is the keeper-signature seam for PATH when the caller holds one
     (so a later reader of the same mail asks the same memo), else a fresh
-    `_voice.signed_file(path)`."""
+    `_voice.signed_file(path)`. LINGER is `judge_head`'s linger seam."""
     try:
         with path.open("rb") as handle:
             arrived = datetime.fromtimestamp(os.fstat(handle.fileno()).st_mtime).astimezone()
@@ -3659,7 +3941,8 @@ def arrival_verdict(path: Path, layers, me: "rules.Me",
     from . import _voice
     try:
         return judge_head(head, layers, me, arrived, session=session, mail=mail,
-                          signed=signed if signed is not None else _voice.signed_file(path))
+                          signed=signed if signed is not None else _voice.signed_file(path),
+                          linger=linger)
     except Exception:  # noqa: BLE001 - see the docstring: fail toward waking
         return _unjudged()
 
@@ -3680,6 +3963,8 @@ def action_text(verdict: "rules.Verdict | None") -> str:
         return ""
     if verdict.layer == NOTE_LAYER:
         return "ride: pager note"
+    if verdict.layer == OWN_LAYER:
+        return "ride: own send"
     return shown_action(verdict)
 
 
@@ -3714,14 +3999,15 @@ def promotes(verdict: "rules.Verdict | None") -> bool:
     """On a listen path with NO
     ride-along, is VERDICT a ride that must page instead? Every `ride`,
     an explicit user `ride` line included (bound 3) - except the pager's
-    own confirmation, which never pages, whatever path it lands on.
+    own confirmation and a mail the session sent itself (OWN_LAYER), which
+    never page, whatever path they land on.
 
     Drafts are excluded, and none can reach this path in
     `arrival_verdict` builds `Facts.from_bytes`, which never sets
     `draft`, and nothing in `src/` does (only a later draft watch will).
     Recorded rather than built for here."""
     return (verdict is not None and verdict.action == "ride"
-            and verdict.layer != NOTE_LAYER)
+            and verdict.layer not in (NOTE_LAYER, OWN_LAYER))
 
 
 def why_lines(verdicts: "list[rules.Verdict | None]",
@@ -3780,11 +4066,15 @@ _mid = _why.mid
 
 def record_verdict(seat: "_seat.Seat | None", session: str, message_id: str,
                    verdict: "rules.Verdict | None", by: str, *,
-                   promoted: bool = False, layers=None) -> bool:
+                   promoted: bool = False, layers=None, name: str = "") -> bool:
     """Record VERDICT for MESSAGE_ID where the marks live (tasks 5.3: "so
     why works after the fact"), as it was DECIDED: its action, rule, layer
     and line, `at_once`, who judged it (BY), whether a no-ride-along path
     PROMOTED it to a page, and the bad lines LAYERS skipped.
+
+    NAME is the copy's maildir file name, recorded as `file` (pager fix 2):
+    two copies of one Message-ID, one per subscribed address, are judged
+    apart, and the ride-along reads each copy's own verdict.
 
     True when written. Never raises: a verdict that cannot be recorded costs
     `pager why` its answer, never the listener or the ride-along its work.
@@ -3798,6 +4088,11 @@ def record_verdict(seat: "_seat.Seat | None", session: str, message_id: str,
               "at_once": bool(verdict.at_once), "by": by}
     if getattr(verdict, "carry", False):
         record["carry"] = True          # written only when true
+    if getattr(verdict, "linger", None):
+        record["linger"] = verdict.linger       # written only with a class
+        record["linger_why"] = verdict.linger_why
+    if name:
+        record["file"] = name
     if promoted:
         record["promoted"] = True
     try:
@@ -3827,13 +4122,28 @@ def latest_verdicts(seat: "_seat.Seat | None", session: str) -> dict[str, dict]:
     return out
 
 
+def latest_verdicts_by_copy(seat: "_seat.Seat | None", session: str
+                            ) -> tuple[dict[str, dict], dict[tuple[str, str], dict]]:
+    """`latest_verdicts`, and beside it the last verdict per COPY: (Message-ID,
+    file name) -> record, for the records that name their `file` (pager fix
+    2). One read of the file for both."""
+    by_mid: dict[str, dict] = {}
+    by_copy: dict[tuple[str, str], dict] = {}
+    for record in _seat.read_verdicts(seat, session):
+        by_mid[record["message_id"]] = record
+        if record.get("file"):
+            by_copy[(record["message_id"], record["file"])] = record
+    return by_mid, by_copy
+
+
 def verdict_of(record: dict) -> "rules.Verdict":
     """A recorded verdict as a `rules.Verdict` again (what `action_text`
     reads)."""
     from . import rules
     return rules.Verdict(record.get("action") or "ride", record.get("rule"),
                          record.get("layer") or rules.FALLBACK, record.get("line"),
-                         bool(record.get("at_once")), bool(record.get("carry")))
+                         bool(record.get("at_once")), bool(record.get("carry")),
+                         record.get("linger"), record.get("linger_why") or "")
 
 
 def page_lines(seat: "_seat.Seat | None", session: str, mid: str) -> list[str]:
@@ -3846,6 +4156,20 @@ def page_lines(seat: "_seat.Seat | None", session: str, mid: str) -> list[str]:
         return []
     return [f"paged at {m.stamp}: {m.reason}" for m in events
             if m.message_id == mid and m.mark == "seen" and m.reason.startswith("pager wake")]
+
+
+def ride_lines(seat: "_seat.Seat | None", session: str, mid: str) -> list[str]:
+    """`given at <stamp>: <reason>` for each time a ride-along gave a copy of
+    MID to this session (the `seen` marks it writes: `ride-along`, `ride-along
+    counted`, `ride-along dup of NAME`), so `pager why` names the copy that
+    was shown and the twins filed beside it (pager fix 2). Empty when there
+    is none or the marks cannot be read."""
+    try:
+        events = _seat.read_mark_events(seat, session)
+    except (_seat.NoIdentity, OSError):
+        return []
+    return [f"given at {m.stamp}: {m.reason}" for m in events
+            if m.message_id == mid and m.mark == "seen" and m.reason.startswith(RIDE_REASON)]
 
 
 #: How one recorded verdict is said, now in `_why`: `message`
@@ -4451,13 +4775,60 @@ def _rule_body(text: str) -> str:
     return " ".join(rules._COMMENT.sub("", text.removeprefix("﻿")).split())
 
 
-def _rule_layer(who, seat: bool, locked: bool) -> tuple[str, Path]:
+def _rule_for(for_: str, done: str = "nothing written") -> str:
+    """The seat `--for WHO` names, folded as the loader folds a seat's
+    address (`_seat.fold_address`: lowercase, the `+` kept, the domain cut),
+    or RuleRefused. A name the fold would REWRITE is refused, never written
+    under another seat's folder: only what `vmailbox-gen` keeps in an owner
+    folder's name (`_boxes.OWNER_CHARS`, and a seat's `+`) is a seat."""
+    from . import _boxes
+    typed = for_.strip().lower().split("@", 1)[0]
+    owner = _seat.fold_address(for_)
+    if (not owner or owner != typed or owner.startswith(".")
+            or not set(owner) <= _boxes.OWNER_CHARS | {"+"}):
+        raise RuleRefused(f"--for {for_!r} is not a seat's address (letters, digits, "
+                          f"`_`, `.`, `-` and `+`, as its folder is named); {done}")
+    return owner
+
+
+def _rule_for_gate(who, owner: str, reads: bool = False) -> None:
+    """D6, for `--seat --for WHO`: another seat's layer is a privileged
+    seat's to write, as `message subscription add --seat --for WHO` is
+    (`_subscribe.target`), and to READ (`list`, READS): no seat reads
+    another seat's rules. Asked before the layer is worked out, so a caller
+    who may not is told that first."""
+    if who.privileged:
+        return
+    if reads:
+        raise RuleRefused(f"--for is for {who.may} (you are {who.who}): it reads the rules of "
+                          f"another seat ({owner}); nothing shown. "
+                          f"To have them, {who.route(RULE_TOPIC)}.")
+    raise RuleRefused(f"--for is for {who.may} (you are {who.who}): it writes the rules of "
+                      f"another seat ({owner}), which outlive its session; nothing written. "
+                      f"To have it, {who.route(RULE_TOPIC)}.")
+
+
+def _rule_layer(who, seat: bool, locked: bool, for_: str | None = None,
+                done: str = "nothing written") -> tuple[str, Path]:
     """The layer a `pager rule` verb names, and its ONE file (P3): the
     session's by default, `--seat`'s, or `--locked`'s. The paths are the
-    loader's own (`rules.load_layers`), so what is written is what is read."""
+    loader's own (`rules.load_layers`), so what is written is what is read.
+    FOR_ (a seat, folded: `_rule_for`) names WHOSE seat layer, and goes with
+    `--seat` alone: `<seats>/<FOR_>/rules`, the file that seat's own pager
+    reads (`_seat.resolve` roots a seat at `<seats>/<its address>`). DONE
+    ends a `--for` refusal: what did not happen (`list` writes nothing)."""
     from . import rules
     if seat and locked:
         raise RuleRefused("--seat and --locked name two layers: pick one; nothing written")
+    if for_ is not None:
+        if not seat:
+            raise RuleRefused("--for names another SEAT's layer, so it goes with --seat: "
+                              "`pager rule add|remove|list --seat --for WHO` (a session's "
+                              f"rules are its own); {done}")
+        path = rules._seat_rules(for_, _seat.seats_root())
+        if path is None:
+            raise RuleRefused(f"--for {for_!r} names no seat folder; {done}")
+        return rules.SEAT, path
     if locked:
         return rules.LOCKED, rules.locked_path()
     if seat:
@@ -4584,8 +4955,10 @@ def _say(text: str, err: bool = False) -> None:
     click.echo(_shown(text), err=err)
 
 
-def _rule_verb(verb: str, words: tuple[str, ...], seat: bool, locked: bool) -> None:
-    """`pager rule add|remove`: the gate, the check, then one write."""
+def _rule_verb(verb: str, words: tuple[str, ...], seat: bool, locked: bool,
+               for_: str | None = None) -> None:
+    """`pager rule add|remove`: the gate, the check, then one write. FOR_
+    is `--for WHO`: WHO's seat layer, a privileged seat's to write."""
     from . import _subscribe, rules
     ctx = click.get_current_context()
     prog = f"pager rule {verb}"
@@ -4595,7 +4968,11 @@ def _rule_verb(verb: str, words: tuple[str, ...], seat: bool, locked: bool) -> N
             raise RuleRefused("no rule given (write it as the file holds it: "
                               "`ride from:*@delta.chat`); nothing written")
         who = _subscribe.caller()
-        layer, path = _rule_layer(who, seat, locked)
+        owner = None
+        if for_ is not None:
+            owner = _rule_for(for_)
+            _rule_for_gate(who, owner)
+        layer, path = _rule_layer(who, seat, locked, owner)
         _rule_gate(who, layer, body)
         text = _rule_read(path)
         if verb == "add":
@@ -4676,31 +5053,45 @@ def rule() -> None:
     "list",
     cls=PageCommand,
     context_settings=CONTEXT_SETTINGS,
-    usage="[--seat | --locked | --all]",
+    usage="[--seat [--for WHO] | --locked | --all]",
     short_help="[--seat|--locked|--all]    the rules in a layer, numbered",
     epilog=unwrapped(
         """Your session's rules by default, each with its line number, and
 every bad line (named with its file and line, and skipped). --all is
 every layer in the order that decides, the built-in defaults last.
-Open to everyone; nothing is written.
+Open to everyone; nothing is written. --seat --for WHO reads WHO's
+seat layer, and is a privileged seat's, as add and remove are.
 
-Exit: 0 ok · 2 usage, or could not look (no session id)"""
+Exit: 0 ok · 2 usage, refused, or could not look (no session id)"""
     ),
 )
 @click.option("--seat", is_flag=True, help="your seat's layer")
 @click.option("--locked", is_flag=True, help="the host's locked file")
+@click.option("--for", "for_", metavar="WHO", help="with --seat: WHO's seat layer, not yours")
 @click.option("--all", "every", is_flag=True, help="every layer, in the order that decides")
-def rule_list(seat: bool, locked: bool, every: bool) -> None:
+def rule_list(seat: bool, locked: bool, every: bool, for_: str | None) -> None:
     """pager rule list - the rules in a layer, numbered; --all, every layer"""
     from . import _maildir, _subscribe, rules
     ctx = click.get_current_context()
     who = _subscribe.caller()
+    owner = None
+    if for_ is not None:
+        try:
+            if every:
+                raise RuleRefused("--for names one seat's layer and --all every layer of "
+                                  "yours: pick one; nothing shown")
+            owner = _rule_for(for_, "nothing shown")
+            _rule_for_gate(who, owner, reads=True)
+        except RuleRefused as exc:
+            _say(f"pager rule list: {exc}", err=True)
+            ctx.exit(EX_COULD_NOT_LOOK)
+            return
     if every:
         layers = rules.load_layers(who.seat, who.session)
         _list_all(layers)
         return
     try:
-        layer, path = _rule_layer(who, seat, locked)
+        layer, path = _rule_layer(who, seat, locked, owner, "nothing shown")
         # A strict stat: a layer folder that denies it is "could not look",
         # never "no file" (`path.exists()` says False there from 3.14).
         text = _rule_read(path) if _maildir.strict_mode(path) else None
@@ -4711,7 +5102,7 @@ def rule_list(seat: bool, locked: bool, every: bool) -> None:
     if text is None:
         _say(f"{layer}  {path} - no file: no rules of its own; the layers below decide")
         return
-    loaded = rules.load_layers(who.seat, who.session)
+    loaded = rules.load_layers(owner if owner is not None else who.seat, who.session)
     errors = [e for e in loaded.errors if e.source == str(path)]
     warnings = [w for w in loaded.warnings if w.source == str(path)]
     bad_at = {e.line for e in errors}
@@ -4757,12 +5148,12 @@ def _list_all(layers) -> None:
     "add",
     cls=PageCommand,
     context_settings=CONTEXT_SETTINGS,
-    usage="RULE [--seat | --locked]",
+    usage="RULE [--seat [--for WHO] | --locked]",
     short_help="RULE [--seat|--locked]     add RULE to your session",
     epilog=unwrapped(
         f"""RULE is one line as the file holds it, quoted or not:
 `pager rule add ride from:*@delta.chat`. It is parsed first; a bad
-line is refused and named. --seat, --locked and any start rule are
+line is refused and named. --seat, --for, --locked and any start rule are
 for a privileged seat only: anyone else is refused, exit 2, and asks one
 by mail. --locked also takes `set operator|urgent GLOB...`. A start rule
 is stored, and nothing honours it yet. A repeat changes nothing.
@@ -4772,32 +5163,34 @@ is stored, and nothing honours it yet. A repeat changes nothing.
 )
 @click.argument("words", nargs=-1, metavar="RULE")
 @click.option("--seat", is_flag=True, help="your SEAT's layer, not your session (a privileged seat)")
+@click.option("--for", "for_", metavar="WHO", help="with --seat: WHO's seat layer, not yours")
 @click.option("--locked", is_flag=True, help="the host's locked file (a privileged seat)")
-def rule_add(words: tuple[str, ...], seat: bool, locked: bool) -> None:
+def rule_add(words: tuple[str, ...], seat: bool, locked: bool, for_: str | None) -> None:
     """pager rule add - add RULE to your session's rules (or --seat, --locked)"""
-    _rule_verb("add", words, seat, locked)
+    _rule_verb("add", words, seat, locked, for_)
 
 
 @rule.command(
     "remove",
     cls=PageCommand,
     context_settings=CONTEXT_SETTINGS,
-    usage="RULE [--seat | --locked]",
+    usage="RULE [--seat [--for WHO] | --locked]",
     short_help="RULE [--seat|--locked]     remove RULE from your session",
     epilog=unwrapped(
         f"""Removes every line that reads RULE (its comment and spacing
 aside), and keeps every other line and comment. The same gate as add:
---seat, --locked and any start rule are a privileged seat's.
+--seat, --for, --locked and any start rule are a privileged seat's.
 
 {_REMOVE_EXIT}"""
     ),
 )
 @click.argument("words", nargs=-1, metavar="RULE")
 @click.option("--seat", is_flag=True, help="your SEAT's layer, not your session (a privileged seat)")
+@click.option("--for", "for_", metavar="WHO", help="with --seat: WHO's seat layer, not yours")
 @click.option("--locked", is_flag=True, help="the host's locked file (a privileged seat)")
-def rule_remove(words: tuple[str, ...], seat: bool, locked: bool) -> None:
+def rule_remove(words: tuple[str, ...], seat: bool, locked: bool, for_: str | None) -> None:
     """pager rule remove - remove RULE from your session's rules (or --seat, --locked)"""
-    _rule_verb("remove", words, seat, locked)
+    _rule_verb("remove", words, seat, locked, for_)
 
 
 # ── the verb: `pager focus sleep|off [--until TIME]` (5.2) ──────────────────
@@ -5069,11 +5462,116 @@ def why(message_id: str) -> None:
     # says which idleness let it page (`pager wake (idle with children T=0s)`).
     for line in page_lines(seat, session, mid):
         click.echo(f"pager why <{mid}>: {line}")
+    for line in ride_lines(seat, session, mid):
+        click.echo(f"pager why <{mid}>: {line}")
     if len(distinct) > 1:
         click.echo(f"pager why: judged {len(records)} times, and the rules changed between: "
                    "the last line is the latest")
     for bad in records[-1].get("bad") or ():
         click.echo(f"pager why: a bad line was skipped then: {bad}")
+
+
+from . import _linger as _linger_names  # noqa: E402 - the verbs' names, read where declared
+
+
+def linger_state(seat: "_seat.Seat | None", session: str,
+                 *, now: "float | None" = None) -> str:
+    """SESSION's linger now, as one line (`_linger.state_line`), its times in
+    local time. Read-only: reads the log and the setting, writes nothing."""
+    from . import _linger
+    now = time.time() if now is None else now
+    turns, closes = _linger.read(_seat.linger_path(seat, session))
+    setting = _seat.linger(seat, session)
+    tz = datetime.now().astimezone().tzinfo
+    window = _linger.now_window(turns, closes, now, setting.seconds, tz=tz)
+    return _linger.state_line(window, now, setting.seconds, setting.source, tz=tz)
+
+
+def _linger_target(verb: str) -> "tuple[_seat.Seat | None, str]":
+    """The seat and this session's id for a `pager linger` verb; exits 2,
+    having written nothing, with no session id."""
+    ctx = click.get_current_context()
+    session = _seat.session_id()
+    if session in ("", "-"):
+        click.echo(f"pager {verb}: no session id ({' or '.join(_seat.SESSION_VARS)}) - "
+                   "the linger is a session's, so there is none to read or write", err=True)
+        ctx.exit(EX_COULD_NOT_LOOK)
+    try:
+        seat = _seat.resolve()
+    except _seat.NoIdentity:
+        seat = None
+    return seat, session
+
+
+@cli.group(
+    _linger_names.VERB,
+    cls=OrderedGroup,
+    context_settings=CONTEXT_SETTINGS,
+    options_metavar="",
+    invoke_without_command=True,
+    subcommand_metavar=f"[{_linger_names.VERB_CLOSE}|{_linger_names.VERB_OUT} [REASON]]",
+    short_help="whether lines with no name wake you now; step back",
+    epilog=unwrapped(
+        f"""Alone, it prints the linger's state: open until when, and what opened
+it; closed by this seat; out; or shut. It writes nothing.
+`{_linger_names.VERB_CLOSE}` steps back: naming this seat, or its own next line, opens
+it again. `{_linger_names.VERB_OUT}` steps right out: lines with no name are kept,
+not shown, until this seat is named or speaks. Neither writes a rule.
+
+Exit: 0 ok · 2 usage, or no session id (nothing written)"""
+    ),
+)
+@click.pass_context
+def linger_group(ctx: click.Context) -> None:
+    """pager linger - whether lines with no name wake you now"""
+    if ctx.invoked_subcommand is not None:
+        return
+    verb = _linger_names.VERB
+    seat, session = _linger_target(verb)
+    click.echo(f"pager {verb}: {linger_state(seat, session)}")
+
+
+def _step_back(out: bool, reason: tuple[str, ...]) -> None:
+    from . import _linger
+    verb = f"{_linger.VERB} {_linger.VERB_OUT if out else _linger.VERB_CLOSE}"
+    seat, session = _linger_target(verb)
+    at = time.time()
+    path = _seat.linger_path(seat, session)
+    _seat.make_dir(path.parent, session)
+    _linger.append(path, _linger.close_line(_linger.Close(at, out, " ".join(reason) or None)))
+    t = datetime.fromtimestamp(at).astimezone().strftime("%H:%M:%S")
+    if out:
+        click.echo(f"pager {_linger.VERB}: stepped right out at {t}. Unnamed lines are "
+                   "kept, not shown, until this seat is named or speaks.")
+    else:
+        click.echo(f"pager {_linger.VERB}: stepped back at {t}. Naming this seat, or this "
+                   "seat's own next line, opens the linger again.")
+
+
+@linger_group.command(
+    _linger_names.VERB_CLOSE,
+    cls=PageCommand,
+    context_settings=CONTEXT_SETTINGS,
+    usage="[REASON]",
+    short_help="step back: your name or your own next line opens it again",
+)
+@click.argument("reason", nargs=-1)
+def linger_close(reason: tuple[str, ...]) -> None:
+    """pager linger close - step back: your name or your own next line opens it again"""
+    _step_back(False, reason)
+
+
+@linger_group.command(
+    _linger_names.VERB_OUT,
+    cls=PageCommand,
+    context_settings=CONTEXT_SETTINGS,
+    usage="[REASON]",
+    short_help="step right out: lines with no name are kept, not shown",
+)
+@click.argument("reason", nargs=-1)
+def linger_out(reason: tuple[str, ...]) -> None:
+    """pager linger out - step right out: lines with no name are kept, not shown"""
+    _step_back(True, reason)
 
 
 #: What `pager stop --kill` says after it ends
@@ -5127,7 +5625,7 @@ def mute() -> None:
     _seat.write_off(seat, session)
     if pid is None:
         click.echo(f"pager mute: muted session {session or '-'}, but nothing is listening: "
-                   f"{no_listener_line()}")
+                   f"{LINE_NO_MONITOR}")
         ctx.exit(EX_NOTHING)
         return
     click.echo(f"pager mute: {_who(pid, monitor)} is muted: it is still running and pages "
@@ -5165,7 +5663,7 @@ def unmute() -> None:
         return
     _seat.clear_off(seat, session)
     if pid is None:
-        click.echo(f"pager unmute: {no_listener_line()}")
+        click.echo(f"pager unmute: {LINE_NO_MONITOR}")
         ctx.exit(EX_NOTHING)
         return
     click.echo(f"pager unmute: {_who(pid, monitor)} pages again")
@@ -5292,9 +5790,8 @@ Each speaks only when {_settings.SHOWN} holds
 "ride_along", "birth") is not false; SESSIONMAIL_PAGER=off wins.
 `stop` reads the file and never writes it. With no listener live for
 this session, it says so on stderr, exit 2 - the one way a Stop hook is
-heard - unless the harness says stop_hook_active (never a loop), the
-seat stood down with `pager stop` (until `pager listen`), or no listener
-can run here (no kqueue).
+heard - unless the harness says stop_hook_active (never a loop) or the
+seat stood down with `pager stop` (until `pager listen`).
 `batch` writes a missing file OFF and says so once; a faulty file is
 off and says so once. Off: silent, mail included, but for DEAF: a seat
 with `pager_required` that nothing hears says why, hooks on or off.
@@ -5326,15 +5823,6 @@ def hook_stop() -> None:
     # file, then all as before.
     if not _seat.pager_enabled():
         ctx.exit(0)                      # SESSIONMAIL_PAGER=off wins: read nothing, say nothing (D7)
-        return
-    if not can_listen():
-        # No kqueue on this platform: no listener can run, so the nag (and
-        # a required seat's DEAF) would tell the agent at every turn end to
-        # run a command certain to fail. The Stop hook's only purpose is
-        # that re-arm, so it says nothing here, required or not. The
-        # platform is said ONCE elsewhere: by the monitor as it refuses, and
-        # by the PostToolBatch hook's state line (once, then on change).
-        ctx.exit(0)
         return
     # Off on purpose, missing, or a fault: silent - except for the deaf check
     # below, which runs either way and speaks
@@ -5426,9 +5914,6 @@ def deaf_check(seat, session: str, ps=None, env: dict[str, str] | None = None,
        once the host layer is not counted (`_seat.one_shot`): None. A
        DEAF line ends with an arm, and a one-shot that obeys never exits.
        When `ps` cannot say how claude was launched, it is not one.
-    4b. a platform with no kqueue, where no listener can run: the
-       platform line (`cannot_listen_line`), never DEAF - there is no way
-       out to name;
     5. otherwise DEAF, with the reason: the monitor was expected (switch on,
        the plugin carries monitors/, claude interactive) and never armed
        (`monitor_missing`, naming tengu_amber_sentinel) or armed and is gone
@@ -5462,10 +5947,6 @@ def deaf_check(seat, session: str, ps=None, env: dict[str, str] | None = None,
     age = _seat.claude_age(claude)
     if age is not None and age < _seat.GRACE_SECONDS:
         return None
-    if not can_listen():
-        # 4b. No kqueue on this platform: nothing CAN listen, so the
-        # reason is the platform, and no way out is offered.
-        return cannot_listen_line()
     expected = _seat.monitor_expected(session, ps=ps, env=env, claude=claude)
     if expected.expected:
         if armed:
@@ -5527,9 +6008,7 @@ def _state_lines(seat, session: str, required: "_seat.Required | None" = None) -
         # A one-shot `claude -p` runs no listener, and an order to arm one
         # would keep it alive: no state line at all. Its mail still rides.
         return []
-    # Where no listener can run, "not listening - re-arm" is an order that
-    # cannot be obeyed: the platform line instead.
-    return [LINE_NOT_LISTENING if can_listen() else cannot_listen_line()]
+    return [LINE_NOT_LISTENING]
 
 
 def _deaf_unsaid(seat, session: str) -> tuple[list[str], str | None]:
@@ -5586,6 +6065,24 @@ UPS_EVENT = "UserPromptSubmit"
 TASK_NOTIFICATION = "<task-notification>"
 
 
+def _prompt_hook_on() -> bool:
+    """Will a wake turn's UserPromptSubmit run the ride-along, once a page
+    has written the carry stamp? The gates `_ups_carries` reads before it
+    takes the stamp: the pager on, hooks on in the settings file (READ,
+    never created), and the `ride_along` switch on. Never raises: a gate
+    that cannot decide says no, and the monitor's tail still names where to
+    look."""
+    try:
+        if not _seat.pager_enabled():
+            return False
+        settings = _settings.read()
+        if settings.fault or not settings.hooks:
+            return False
+        return bool(_settings.switches().ride_along.on)
+    except Exception:  # noqa: BLE001 - see the docstring
+        return False
+
+
 def _ups_carries(payload: dict) -> bool:
     """Does this UserPromptSubmit run the ride-along?
 
@@ -5602,17 +6099,15 @@ def _ups_carries(payload: dict) -> bool:
     The subagent case (`agent_id`, E3) is refused before this is asked.
     Never raises: a gate that cannot decide does not carry."""
     try:
-        if not _seat.pager_enabled():
+        # The pager, the settings file's `hooks` and the `ride_along` switch
+        # (`"ride_along": false` is off, as `hooks` false is): the gates the
+        # monitor's tail reads too, in one place.
+        if not _prompt_hook_on():
             return False
         seat = _seat.resolve()
         session = _seat.session_id()
         if session == "-":
             return False
-        settings = _settings.read()
-        if settings.fault or not settings.hooks:
-            return False
-        if not _settings.switches().ride_along.on:
-            return False                 # `"ride_along": false`: off, as `hooks` false is
         prompt = str(payload.get("prompt") or "")
         if prompt.lstrip().startswith(TASK_NOTIFICATION):
             return _seat.claim_carry(seat, session)
@@ -5690,6 +6185,16 @@ def hook_batch() -> None:
         # thread's next batch, or the listener's page.
         ctx.exit(0)
         return
+    if event == UPS_EVENT:
+        # The say that ends the turn: a new prompt makes any mark stale (a
+        # turn interrupted after the say, before its batch hook). Only the
+        # two files under the session's `turn/` go; nothing else is touched.
+        _over_clear(_seat.session_id())
+    else:
+        # Every main-thread batch removes both marks at its end, whether it
+        # ends the turn or not: a mark is never obeyed by a later batch.
+        session_now = _seat.session_id()
+        ctx.call_on_close(lambda: _over_clear(session_now))
     if event == UPS_EVENT and not _ups_carries(payload):
         # A turn start that does not carry is a
         # strict no-op - nothing read but the gate, nothing written, nothing
@@ -5708,6 +6213,27 @@ def hook_batch() -> None:
     #: counts only a run that got past every gate, ran the scoop and didn't.
     printed: list[bool] = []
 
+    #: The say that ends the turn: while HOLD holds True, emit keeps its
+    #: output here, so the stop can ride in the SAME JSON object as the
+    #: context (one object per run is what the harness reads). Held only in
+    #: a batch that could end the turn (`_over_could_stop`); every other run
+    #: prints as it goes, before its giving is recorded.
+    hold: list[bool] = [False]
+    held_out: list[tuple[dict, str]] = []
+
+    def flush(stop: bool = False) -> None:
+        if stop:
+            if held_out:
+                held_out[-1][0].update({"continue": False, "stopReason": _over.STOP_REASON})
+            else:
+                click.echo(json.dumps({"continue": False, "stopReason": _over.STOP_REASON}))
+        for out, text in held_out:
+            click.echo(json.dumps(out))
+            _log_hook(_injectlog.VIA_PROMPT if event == UPS_EVENT else _injectlog.VIA_BATCH,
+                      text, seat=seat, payload=payload, event=event, started=started, ride=ride)
+        held_out.clear()
+        hold[0] = False
+
     def emit(lines: list[str], person: str | None = None) -> None:
         lines = [line for line, _ in notice] + lines
         if lines:
@@ -5719,12 +6245,16 @@ def hook_batch() -> None:
             # systemMessage; only the run that created mail.json passes one.
             if person:
                 out["systemMessage"] = person
-            click.echo(json.dumps(out))
-            # The ONE place that holds the exact additionalContext
-            # value, on every path that prints (§16.1); after the echo, and
-            # never raising. A run that prints nothing logs nothing.
-            _log_hook(_injectlog.VIA_PROMPT if event == UPS_EVENT else _injectlog.VIA_BATCH,
-                      text, seat=seat, payload=payload, event=event, started=started, ride=ride)
+            if hold[0]:
+                held_out.append((out, text))
+            else:
+                click.echo(json.dumps(out))
+                # The ONE place that holds the exact additionalContext
+                # value, on every path that prints (§16.1); after the echo, and
+                # never raising. A run that prints nothing logs nothing.
+                _log_hook(_injectlog.VIA_PROMPT if event == UPS_EVENT else _injectlog.VIA_BATCH,
+                          text, seat=seat, payload=payload, event=event, started=started,
+                          ride=ride)
         for line, record in notice:
             _seat.write_said(seat, drift_session, line, name=record)
         notice.clear()
@@ -5859,7 +6389,14 @@ def hook_batch() -> None:
         emit_with_state([])
         ctx.exit(0)
         return
+    try:
+        since_ns = _over.stamp_ns(_seat.stamp_dir(seat, session) / _seat.RIDE_ALONG_STAMP)
+    except Exception:  # noqa: BLE001 - no stamp to read: no mark can be this batch's
+        since_ns = None
     _seat.touch(seat, _seat.RIDE_ALONG_STAMP, session)   # a tool call just ran: busy
+    could_stop = event != UPS_EVENT and _over_could_stop(seat, session, payload)
+    if could_stop:
+        hold[0] = True                   # the stop, if any, rides with this run's context
     if event != UPS_EVENT:
         # A batch drops a stale carry stamp BEFORE its scoop, so a
         # stamp cannot outlive one batch. Measured G1 (CC 2.1.291): a notice
@@ -5899,16 +6436,24 @@ def hook_batch() -> None:
     # line this one string carries. F2: past HOOK_GIVE_BY seconds into the
     # hook, it takes nothing (a hook cancelled at its timeout discards its
     # output); the next batch gives.
-    _scoop(ctx, seat, session, marks, events, datetime.now().astimezone(),
-           nudge=False, quiet=False, emit=emit_all, layers=layers_now,
-           room=HOOK_CONTEXT_MAX - _cost([line for line, _ in notice] + bad + state),
-           give_by=started + HOOK_GIVE_BY, ride=ride)
-    if layers_now is not None:
-        now_named = {str(e) for e in (*layers_now.errors, *layers_now.warnings)}
-        if said and now_named != named:
-            record_named(session, now_named)
-    if notice:
-        emit([])        # a quiet batch still says a due drift line, alone
+    scooped = False
+    try:
+        _scoop(ctx, seat, session, marks, events, datetime.now().astimezone(),
+               nudge=False, quiet=False, emit=emit_all, layers=layers_now,
+               room=HOOK_CONTEXT_MAX - _cost([line for line, _ in notice] + bad + state),
+               give_by=started + HOOK_GIVE_BY, ride=ride)
+        if layers_now is not None:
+            now_named = {str(e) for e in (*layers_now.errors, *layers_now.warnings)}
+            if said and now_named != named:
+                record_named(session, now_named)
+        if notice:
+            emit([])        # a quiet batch still says a due drift line, alone
+        scooped = True
+    finally:
+        # Held output is printed even when the scoop raised; the turn ends
+        # only after a scoop that finished.
+        flush(stop=could_stop and _over_stops(seat, session, payload, ride, since_ns,
+                                              scooped=scooped))
     if not printed:
         # Spec "Empty runs are counted, not logged":
         # past every gate - a carrying turn start or a batch, a seat, hooks
@@ -5918,6 +6463,88 @@ def hook_batch() -> None:
         _injectlog.bump_quiet(session, _injectlog.elapsed_ms(started, time.monotonic()))
     ctx.exit(0)
     ctx.exit(EX_PAGE)
+
+
+def _over_clear(session: str) -> None:
+    """Remove the say-that-ends-the-turn marks; never raises."""
+    try:
+        _over.clear(session)
+    except Exception:  # noqa: BLE001, S110 - a hook must never fail on this
+        pass
+
+
+def _over_could_stop(seat, session: str, payload: dict) -> bool:
+    """Could this batch end the turn? Only with its one call a Bash call
+    carrying the key (`_over.carries_key`, read first: no file is opened)
+    and the switch on. Any error: no."""
+    try:
+        return _over.carries_key(payload) and _over.switch(seat, session).on
+    except Exception:  # noqa: BLE001 - every doubt: the turn goes on
+        return False
+
+
+def _over_stops(seat, session: str, payload: dict, ride, since_ns: int | None, *,
+                scooped: bool) -> bool:
+    """Does this batch end the turn (`_over.decide`)? Asked only of a batch
+    that could (`_over_could_stop`), and each answer is one `over` row in
+    the session's pager.jsonl (`stop`, `why`). Any error: no."""
+    try:
+        if not scooped:
+            verdict = _over.Verdict(False, "the ride-along raised")
+        elif since_ns is None:
+            verdict = _over.Verdict(False, "no ride-along stamp to date the mark")
+        else:
+            armed = (not _seat.stopped_on_purpose(seat, session)
+                     and _seat.is_listening(seat, session) is not None)
+            verdict = _over.decide(payload, on=True, mark=_over.read_mark(session),
+                                   failed=_over.failed_ids(session), ride=ride, armed=armed,
+                                   since_ns=since_ns)
+    except Exception as exc:  # noqa: BLE001 - every doubt: the turn goes on
+        verdict = _over.Verdict(False, f"could not decide: {type(exc).__name__}")
+    _injectlog.lifecycle(session, event=_over.ROW_EVENT, via=_injectlog.VIA_BATCH, seat=seat,
+                         tool_use_ids=_injectlog.tool_use_ids(payload),
+                         stop=verdict.stop, why=verdict.why)
+    return verdict.stop
+
+
+@hook.command(
+    "error",
+    context_settings=CONTEXT_SETTINGS,
+    cls=PageCommand,
+    usage="",
+    hidden=True,                 # a hook's verb, not a person's: off the group page and its fold
+    short_help="a Bash call that ended in error: note it for the say that ends the turn",
+)
+def hook_error() -> None:
+    """pager hook error - a call ended in error: write its id down, nothing else
+
+    Registered on PostToolUseFailure (Bash). For the say that ends the turn
+    (`mouth say --over`): a batch hook is told no exit status, so this hook
+    appends the call's tool_use_id to `<session dir>/turn/failed`, and that
+    batch does not end the turn. Only with the `over` switch on, and never
+    inside a subagent. It prints nothing and exits 0 whatever happens."""
+    ctx = click.get_current_context()
+    try:
+        payload = _hook_payload()
+        tid = payload.get("tool_use_id")
+        if payload.get("agent_id") or not isinstance(tid, str) or not tid:
+            ctx.exit(0)
+            return
+        if not _seat.pager_enabled():
+            ctx.exit(0)
+            return
+        session = _seat.session_id()
+        try:
+            seat = _seat.resolve()
+        except _seat.NoIdentity:
+            seat = None
+        if _over.switch(seat, session).on:
+            _over.record_failure(session, tid)
+    except click.exceptions.Exit:
+        raise
+    except Exception:  # noqa: BLE001, S110 - a hook must never fail
+        pass
+    ctx.exit(0)
 
 
 #: `pager hook start`'s lines: each exits 0, and

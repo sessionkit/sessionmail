@@ -175,6 +175,8 @@ def test_path_root_and_boxes_print_the_places_exit_0(quiet_root):
 def test_path_with_a_place_flag_takes_no_box(quiet_root):
     r = CliRunner().invoke(cli, ["path", BOX, "--root"])
     assert r.exit_code != 0 and "--root takes no BOX" in r.output
+    r = CliRunner().invoke(cli, ["path", BOX, "--notmuch-config"])
+    assert r.exit_code != 0 and "--notmuch-config takes no BOX" in r.output, "the flag as typed"
 
 
 def test_path_why_names_a_retired_variable_that_is_set(quiet_root, monkeypatch):

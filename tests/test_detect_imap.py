@@ -136,12 +136,14 @@ def ids(arrivals) -> list[str]:
     return [a.message_id for a in arrivals]
 
 
+@pytest.mark.needs_localhost
 def test_blocks_while_quiet_and_times_out(server):
     imap = connect(server)
     with pytest.raises(_detect_imap.Timeout):
         _detect_imap.detect(imap, "INBOX", poll=0.05, timeout=0.3)
 
 
+@pytest.mark.needs_localhost
 def test_one_arrival_wakes_from_the_push_not_the_cycle(server):
     server.messages = ["old-1@example", "old-2@example"]
     imap = connect(server)
@@ -154,6 +156,7 @@ def test_one_arrival_wakes_from_the_push_not_the_cycle(server):
     assert took < 1.0, f"woke after {took:.2f}s: that was the cycle, not the push"
 
 
+@pytest.mark.needs_localhost
 def test_residents_are_not_arrivals(server):
     """Different from A08 on purpose: UID < UIDNEXT at arm is depth."""
     server.messages = ["old@example"]
@@ -162,6 +165,7 @@ def test_residents_are_not_arrivals(server):
         _detect_imap.detect(imap, "INBOX", poll=0.05, timeout=0.3)
 
 
+@pytest.mark.needs_localhost
 def test_a_burst_during_idle_is_one_list(server):
     imap = connect(server)
 
@@ -176,6 +180,7 @@ def test_a_burst_during_idle_is_one_list(server):
     assert ids(got) == [f"b-{i}@example" for i in range(3)]
 
 
+@pytest.mark.needs_localhost
 def test_read_only_by_construction(server):
     imap = connect(server)
     later(0.1, server.deliver, "x@example")
@@ -187,6 +192,7 @@ def test_read_only_by_construction(server):
     assert fetches and all("BODY.PEEK[" in f for f in fetches)
 
 
+@pytest.mark.needs_localhost
 def test_a_push_in_the_continuation_segment_still_wakes(server):
     """The race the module comment names: the server writes `+ idling`
     and `* N EXISTS` in ONE segment, so the push is already in imaplib's

@@ -81,6 +81,34 @@ notification. **A seat its monitor hears for arms nothing.**
   --kill`: the monitor is gone, so a required seat stays DEAF even through
   `pager mute` or `pager off`, until a hand `pager listen` or a restart.
 
+## Linger: a reply needs no name, and stepping back
+
+When the user names this seat, or the seat speaks, its linger opens: for
+`"linger"` seconds (30 unless set; 0 to 3600, in the host, seat or session
+layer; 0 is off), a voice line with no name wakes the seat too, so the
+user can answer without the name. Other voice lines ride along.
+`pager linger` prints the linger now (open until when, and what opened it;
+closed; out; shut) and writes nothing. `pager status` has the same
+`linger:` line, and `pager why ID` ends with the linger's reason.
+
+- **Step back: `pager linger close [REASON]`.** Right out: `pager linger out`.
+  After `linger close`, lines with no name ride along and wake nothing;
+  after `linger out`, they are kept and not shown. Neither writes a rule.
+- **Cue one** to `pager linger close`: the user is talking to someone else.
+- **Cue two:** lines not for it woke it several times running in its linger.
+- **Back:** the user says the seat's name, and the linger opens again. The
+  seat's own next line opens it too.
+- **"Stand by"** with its name, or another seat's name, shuts the linger.
+- **Say once, by the quietest way the seat has, that the linger is closing,**
+  **before you run `pager linger close`:** the user's answer to that line
+  still lands, and a line said after the close would reopen the linger.
+  Quietest: a line of text if the seat has one; a short say if voice is all.
+
+Hand-made linger rules can go, by `pager rule remove RULE`: the
+`ears-rule:SEAT@*=reply` and `from:*-chat@* medium:voice subject:*NAME*`
+lines. A seat's own rules beat the built-in linger lines, so a kept one
+decides first. A subagent may read `pager linger`; only the seat steps back.
+
 ## The hooks
 
 The hooks are the pager's own verbs (`pager hook stop`, `pager hook batch`),

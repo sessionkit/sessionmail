@@ -292,8 +292,8 @@ def test_a_forty_thousand_character_body_is_cut_with_one_line():
     assert w.text.startswith(body[:CEILING])
     lines = w.text[CEILING:].split("\n")
     assert lines[0] == ""  # the cut line starts on a line of its own
-    assert lines[1:] == ["… 24,000 more - message read 812"]
-    assert w.more_line == "… 24,000 more - message read 812"
+    assert lines[1:] == ["… 24,000 more - message read --full 812"]
+    assert w.more_line == "… 24,000 more - message read --full 812"
 
 
 def test_a_body_at_the_ceiling_is_whole():
@@ -307,7 +307,7 @@ def test_a_body_at_the_ceiling_is_whole():
 def test_a_body_one_past_the_ceiling_is_cut():
     w = whole("y" * (CEILING + 1), 7)
     assert w.cut == 1
-    assert w.text.endswith("\n… 1 more - message read 7")
+    assert w.text.endswith("\n… 1 more - message read --full 7")
 
 
 def test_a_short_turn_is_whole():
@@ -322,3 +322,8 @@ def test_the_module_writes_no_wake_logic():
 
     src = inspect.getsource(_voice)
     assert "wakeable" not in src
+
+
+def test_the_call_bridge_is_one_named_value_with_its_reason():
+    assert _voice.BRIDGE == "-chat"
+    assert _voice.UNVERIFIED_BRIDGE_REASON == "unverified voice (From a call bridge's address)"

@@ -76,7 +76,7 @@ worker.sm-74@{FQDN}\tagents/worker.sm-74/
 # `--capabilities` is DETECTION BY CONSTRUCTION: a token is listed only by a
 # generator that implements the behaviour, because both ship in one patch. An
 # unpatched generator answers it like any unknown argument (exit 2).
-EXPECTED_CAPABILITIES = "nested-v1\nvalias-v1\nstore-box-v1\nplus-v1\nno-fqdn-v1\n"
+EXPECTED_CAPABILITIES = "nested-v1\nvalias-v1\nstore-box-v1\nplus-v1\nno-fqdn-v1\ninside-v1\n"
 
 
 @pytest.fixture(scope="module")
@@ -311,6 +311,7 @@ def _valias(generator: Path, tmp_path: Path, sessions: list[dict],
             addresses: dict[str, str], boxes: list[str], *args: str,
             subs: dict[str, str] | None = None,
             sidecar_dir: Path | None = None,
+            pi_sessions: list[dict] | None = None,
             env_over: dict[str, str | None] | None = None) -> subprocess.CompletedProcess:
     """`--print-valias` over a fake fleet: SESSIONS live, a box for each of
     BOXES, and each session's layer, `~/.session/sessions/<sid>/settings/
@@ -364,6 +365,17 @@ def _valias(generator: Path, tmp_path: Path, sessions: list[dict],
         (sidecars / f"{pid}.json").write_text(s.get("raw", json.dumps(car)))
         if s.get("alive", True):
             ps_rows.append(f"{pid:>5} {s.get('ps_start', STARTED)}    ")
+    pi_dir = tmp_path / "pi-sidecars"
+    if pi_sessions is not None:
+        pi_dir.mkdir(exist_ok=True)
+    for i, s in enumerate(pi_sessions or []):
+        pid = 41000 + i
+        car = {"pid": pid, "sessionId": s["session_id"], "procStart": STARTED}
+        if s.get("agent") is not None:
+            car["agent"] = s["agent"]
+        (pi_dir / f"{pid}.json").write_text(json.dumps(car))
+        if s.get("alive", True):
+            ps_rows.append(f"{pid:>5} {s.get('ps_start', STARTED)}    ")
     ps_table = tmp_path / "ps.txt"
     ps_table.write_text("".join(r + "\n" for r in ps_rows))
     (tmp_path / "ps-local.txt").write_text("".join(_as_local(r) + "\n" for r in ps_rows))
@@ -378,6 +390,7 @@ def _valias(generator: Path, tmp_path: Path, sessions: list[dict],
         "FAKE_PS_TABLE_LOCAL": str(tmp_path / "ps-local.txt"),
         "FAKE_SESSION_CALLS": str(tmp_path / "session-calls"),
         "SESSION_SIDECAR_DIR": str(sidecar_dir or sidecars),
+        "SESSION_PI_SIDECAR_DIR": str(pi_dir),
         "SESSIONMAIL_HOME": str(home),
     }
     for key, value in (env_over or {}).items():
@@ -614,15 +627,15 @@ def test_a_session_subscription_counts_only_while_the_session_is_live_with_a_box
     done = _valias(
         generator, tmp_path,
         [{"session_id": "s1", "agent": "eve"}, {"session_id": "s2", "agent": "eve"}],
-        {}, ["s1", "s9", "atomnote", "kith", "delta", "eve"],   # eve: a persona owns its box (SM-218)
+        {}, ["s1", "s9", "atomnote", "juno", "delta", "eve"],   # eve: a persona owns its box (SM-218)
         subs={"sessions/s1/subscriptions/atomnote": "",
-              "sessions/s2/subscriptions/kith": "",       # live, no box
+              "sessions/s2/subscriptions/juno": "",       # live, no box
               "sessions/s9/subscriptions/delta": ""})     # box, not live
     assert done.returncode == 0, done.stderr
     rows = _rows(done.stdout)
     assert rows[f"atomnote@{HOST}"] == f"atomnote@{HOST}, s1@{HOST}"
     assert rows[f"atomnote@{FQDN}"] == f"atomnote@{FQDN}, s1@{FQDN}"
-    assert not any(k.startswith(("kith", "delta")) for k in rows)
+    assert not any(k.startswith(("juno", "delta")) for k in rows)
     assert "s9" not in done.stdout
     assert done.stderr == "", "never read, so never counted: it is not a skip"
 
@@ -790,18 +803,18 @@ def test_a_name_that_is_not_a_stored_box_is_skipped_and_counted(
         [{"session_id": "s1", "agent": "eve"}], {}, ["s1", "atomnote"],
         subs={"seats/ivan/subscriptions/AtomNote": "",
               "seats/ivan/subscriptions/a---b": "",
-              "seats/ivan/subscriptions/-kith": "",
+              "seats/ivan/subscriptions/-juno": "",
               "seats/ivan/subscriptions/at!omnote": "",
-              "seats/ivan/subscriptions/.kith.tmp": "",
-              "seats/ivan/subscriptions/retired/kith": ""})
+              "seats/ivan/subscriptions/.juno.tmp": "",
+              "seats/ivan/subscriptions/retired/juno": ""})
     assert done.returncode == 0, done.stderr
     rows = _rows(done.stdout)
     assert rows[f"atomnote@{HOST}"] == f"atomnote@{HOST}, ivan@{HOST}"
-    assert not any(k.startswith(("a-", "ab", "kith", "-")) for k in rows)
+    assert not any(k.startswith(("a-", "ab", "juno", "-")) for k in rows)
     assert "skipped 4 subscription file(s)" in done.stderr
-    for name in ("a---b", "-kith", "at!omnote", "retired"):
+    for name in ("a---b", "-juno", "at!omnote", "retired"):
         assert name in done.stderr, name
-    assert ".kith.tmp" not in done.stderr
+    assert ".juno.tmp" not in done.stderr
 
 
 @needs_jq
@@ -816,7 +829,7 @@ def test_an_unreadable_subscription_file_is_skipped_since_it_could_be_a_saved_qu
     done_setup = _valias(generator, tmp_path, [{"session_id": "s1", "agent": "eve"}], {}, [])
     assert done_setup.returncode == 0, done_setup.stderr
     home = tmp_path / "sessionmail"
-    locked = home / "sessions" / "s1" / "subscriptions" / "kith"
+    locked = home / "sessions" / "s1" / "subscriptions" / "juno"
     locked.parent.mkdir(parents=True)
     locked.write_text("")
     locked.chmod(0o000)
@@ -826,7 +839,7 @@ def test_an_unreadable_subscription_file_is_skipped_since_it_could_be_a_saved_qu
     shut.chmod(0o000)
     try:
         done = _valias(generator, tmp_path,
-                       [{"session_id": "s1", "agent": "eve"}], {}, ["s1", "atomnote", "kith", "delta"],
+                       [{"session_id": "s1", "agent": "eve"}], {}, ["s1", "atomnote", "juno", "delta"],
                        subs={"seats/ivan/subscriptions/atomnote": SEAT_NOTE})
     finally:
         locked.chmod(0o644)
@@ -834,7 +847,7 @@ def test_an_unreadable_subscription_file_is_skipped_since_it_could_be_a_saved_qu
     assert done.returncode == 0, done.stderr
     rows = _rows(done.stdout)
     assert rows[f"atomnote@{HOST}"] == f"atomnote@{HOST}, ivan@{HOST}"
-    assert not any(k.startswith(("kith", "delta")) for k in rows)
+    assert not any(k.startswith(("juno", "delta")) for k in rows)
     assert "skipped 2 subscription file(s)" in done.stderr
     assert "cannot read the file" in done.stderr
     assert "cannot read the folder" in done.stderr
@@ -1220,16 +1233,16 @@ def test_a_session_id_that_san_would_change_is_refused_not_written(
     done = _valias(
         generator, tmp_path,
         [{"session_id": bad, "agent": "eve"}, {"session_id": "s2", "agent": "eve"}],
-        {}, [bad, "s2", "atomnote", "kith"],
+        {}, [bad, "s2", "atomnote", "juno"],
         subs={f"sessions/{bad}/subscriptions/atomnote": "",
-              "sessions/s2/subscriptions/kith": ""})
+              "sessions/s2/subscriptions/juno": ""})
     assert done.returncode == 0, done.stderr
     rows = _rows(done.stdout)
     assert f"atomnote@{HOST}" not in rows
     # No destination is `judy@` (the D path's own san()'d `s1judy@` is fine).
     dests = {d.strip() for v in rows.values() for d in v.split(",")}
     assert not any(d.startswith("judy@") for d in dests), dests
-    assert rows[f"kith@{HOST}"] == f"kith@{HOST}, s2@{HOST}"
+    assert rows[f"juno@{HOST}"] == f"juno@{HOST}, s2@{HOST}"
     assert "skipped 1 subscription file(s)" in done.stderr
     assert bad in done.stderr
 
@@ -1258,6 +1271,59 @@ def test_a_directory_that_is_not_a_maildir_does_not_resolve(
     assert not any(k.startswith(("notabox", "halfproject")) for k in rows)
     assert "skipped 3 subscription file(s)" in done.stderr
     assert "does not resolve" in done.stderr
+
+
+@needs_jq
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a folder of mode 000")
+def test_resolving_a_subscription_opens_no_folder_of_a_maildir(
+    generator: Path, tmp_path: Path
+) -> None:
+    """Resolving asks each box for its `new` by name and opens nothing inside
+    a box. One find to depth 3 opened every flat box's cur/, new/ and tmp/
+    and read each message's name: 839,096 names on one host, 40 s under BSD
+    find, at every birth.
+
+    Every such folder here is mode 000, and a `find` ahead on PATH keeps what
+    the real one says on stderr, which the generator throws away: a folder
+    find tried to open is named there."""
+    import shutil
+    real_find = shutil.which("find")
+    assert real_find, "this test needs find on PATH"
+    agents = tmp_path / "root" / "agents"
+    _maildir(agents / "juno")
+    (agents / "tmstore").mkdir()
+    (agents / "tmstore" / ".tm-store").write_text("")
+    _maildir(agents / "tmstore" / "proj")
+    said = tmp_path / "find-stderr"
+    calls = tmp_path / "find-calls"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "find"
+    shim.write_text(
+        "#!/bin/sh\n"
+        f"echo \"$*\" >> '{calls}'\n"
+        f"exec '{real_find}' \"$@\" 2>> '{said}'\n")
+    shim.chmod(0o755)
+    shut = [box / leaf for box in (agents / "juno", agents / "tmstore" / "proj")
+            for leaf in ("new", "cur", "tmp")]
+    for folder in shut:
+        folder.chmod(0o000)
+    try:
+        done = _valias(
+            generator, tmp_path,
+            [{"session_id": "s1", "agent": "eve"}], {}, ["s1"],
+            subs={"sessions/s1/subscriptions/juno": "",
+                  "sessions/s1/subscriptions/tmstore--proj": ""})
+    finally:
+        for folder in shut:
+            folder.chmod(0o755)
+    assert done.returncode == 0, done.stderr
+    rows = _rows(done.stdout)
+    assert rows[f"juno@{HOST}"] == f"juno@{HOST}, s1@{HOST}"
+    assert rows[f"proj@{HOST}"] == f"proj@{HOST}, s1@{HOST}"
+    assert "skipped" not in done.stderr
+    assert str(agents) in calls.read_text(), "the find over the boxes did not run: this test sees nothing"
+    assert said.read_text() == "", "find was refused a folder it should not open"
 
 
 # ── live sessions come from the sidecars, not from `session` (2030-12-08) ──
@@ -1320,6 +1386,68 @@ def test_a_reused_pid_is_not_the_session(generator: Path, tmp_path: Path,
     assert done.returncode == 0, done.stderr
     assert ("s1@" in done.stdout) is live, done.stdout
     assert _withheld_line(done.stderr) is None, done.stderr
+
+
+def _on_linux(generator: Path, tmp_path: Path, booted_before: int | None) -> Path:
+    """The generator with a /proc/stat of its own, whose boot time is
+    BOOTED_BEFORE seconds before STARTED; None: no such file."""
+    import shutil
+    from datetime import datetime, timezone
+    began = datetime.strptime(STARTED, "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
+    stat = tmp_path / "proc-stat"
+    if booted_before is not None:
+        boot = int(began.timestamp()) - booted_before
+        stat.write_text(f"cpu  1 2 3\nintr 9\nbtime {boot}\nprocesses 7\n")
+    # the whole folder: the generator runs what ships beside it
+    linux = Path(shutil.copytree(generator.parent, tmp_path / "postfix")) / generator.name
+    text = linux.read_text()
+    assert text.count("PROC_STAT=/proc/stat ") == 1
+    linux.write_text(text.replace("PROC_STAT=/proc/stat ", f"PROC_STAT={stat} "))
+    return linux
+
+
+@needs_jq
+@pytest.mark.parametrize("start, live", [
+    (7545, True),        # the ticks as a JSON number, not a string
+    (True, False),
+    (["7545"], False),
+])
+def test_a_start_that_is_no_string_costs_no_other_session_its_mail(
+        generator: Path, tmp_path: Path, start: object, live: bool) -> None:
+    """One odd sidecar once ended the whole reading, and every route with it."""
+    import json
+    linux = _on_linux(generator, tmp_path, booted_before=75)
+    odd = {"pid": 40000, "sessionId": "s1", "agent": "eve", "procStart": start}
+    done = _valias(linux, tmp_path,
+                   [{"session_id": "s1", "agent": "eve", "raw": json.dumps(odd)},
+                    {"session_id": "s2", "agent": "ivan"}],
+                   {}, ["s1", "s2", "eve", "ivan"])
+    assert done.returncode == 0, done.stderr
+    assert "s2@" in done.stdout, done.stderr
+    assert ("s1@" in done.stdout) is live, done.stdout
+
+
+@needs_jq
+@pytest.mark.parametrize("ticks, boot, live", [
+    ("7545", True, True),        # 75 s after boot, when `ps` says it began
+    ("7345", True, True),        # 2 s before that: session list's tolerance
+    ("7245", True, False),       # 3 s: a reused pid, not the session
+    ("7845", True, False),
+    ("7545", False, False),      # no boot time to add: not provably live
+    ("75450", True, False),
+])
+def test_on_linux_a_session_start_is_clock_ticks_since_boot(
+        generator: Path, tmp_path: Path, ticks: str, boot: bool, live: bool) -> None:
+    """Claude Code writes `"procStart":"7545"` on Linux, a date on macOS. A
+    seat's mail reached no session there: every one of them read as dead."""
+    import json
+    linux = _on_linux(generator, tmp_path, booted_before=75 if boot else None)
+    car = {"pid": 40000, "sessionId": "s1", "agent": "eve", "procStart": ticks}
+    done = _valias(linux, tmp_path,
+                   [{"session_id": "s1", "agent": "eve", "raw": json.dumps(car)}],
+                   {}, ["s1", "eve"])
+    assert done.returncode == 0, done.stderr
+    assert ("s1@" in done.stdout) is live, done.stdout
 
 
 @needs_jq
@@ -1726,13 +1854,13 @@ def _seat_json(seat: str, data: dict, name: str = "mail.json") -> dict[str, str]
 
 SEAT_MAPS = {
     **_seat_json("voicemode+super", {"subscriptions": {
-        "atomnote": True, "kith": False, "events": "yes", "a--b": True, "bad\nkey": True}}),
-    **_seat_json("voicemode+super", {"subscriptions": {"kith": True}}, "90-judy.json"),
+        "atomnote": True, "juno": False, "events": "yes", "a--b": True, "bad\nkey": True}}),
+    **_seat_json("voicemode+super", {"subscriptions": {"juno": True}}, "90-judy.json"),
     **_seat_json("ivan", {"subscriptions": {"voicemode": True}}),   # an agent: not read here
     "seats/ivan/subscriptions/events": SEAT_NOTE,                   # an agent's old folder: read
     "seats/voicemode+super/subscriptions/voicemode": SEAT_NOTE,     # a seat's old folder: not
 }
-SEAT_MAP_BOXES = ["atomnote", "kith", "events", "voicemode"]
+SEAT_MAP_BOXES = ["atomnote", "juno", "events", "voicemode"]
 #: One live session, so the generator has a fleet to read.
 A_LIVE = [{"session_id": "s1", "agent": "worker"}]
 
@@ -1743,7 +1871,7 @@ def test_a_seats_map_folds_its_d_files_and_only_true_routes(generator: Path, tmp
     assert done.returncode == 0, done.stderr
     rows = _rows(done.stdout)
     assert rows[f"atomnote@{HOST}"] == f"atomnote@{HOST}, voicemode+super@{HOST}"
-    assert rows[f"kith@{HOST}"] == f"kith@{HOST}, voicemode+super@{HOST}", "mail.d's true wins"
+    assert rows[f"juno@{HOST}"] == f"juno@{HOST}, voicemode+super@{HOST}", "mail.d's true wins"
     assert rows[f"events@{HOST}"] == f"events@{HOST}, ivan@{HOST}", "only the agent's folder"
     assert f"voicemode@{HOST}" not in rows, "neither the agent's map nor the seat's old file"
     assert "skipped 3 subscription file(s)" in done.stderr
@@ -1765,7 +1893,7 @@ def test_the_reader_and_the_generator_agree_on_seat_maps(generator: Path, tmp_pa
             routed |= {(d.strip().partition("@")[0], box) for d in dests.split(",")[1:]}
     read = _subscription.pairs(tmp_path / "sessionmail", live=set(),
                                env={"HOME": str(tmp_path / "home")})
-    assert routed == read == {("voicemode+super", "atomnote"), ("voicemode+super", "kith"),
+    assert routed == read == {("voicemode+super", "atomnote"), ("voicemode+super", "juno"),
                               ("ivan", "events")}
 
 
@@ -1926,7 +2054,7 @@ def _old_fleet(base: Path) -> None:
 
 
 FLEET_LIVE = [{"session_id": "s1", "agent": "ivan"}]
-FLEET_BOXES = ["s1", "atomnote", "ivan", "eve", "kith", "voicemode"]
+FLEET_BOXES = ["s1", "atomnote", "ivan", "eve", "juno", "voicemode"]
 UNSET = {"SESSIONMAIL_HOME": None}
 
 
@@ -1974,13 +2102,13 @@ def test_a_stranded_leaf_reads_old_and_never_the_new(generator: Path, tmp_path: 
     _old_fleet(home / OLD_ROOT)
     for leaf in ("seats/eve/subscriptions", "sessions/s1/subscriptions"):
         (home / NEW_ROOT / leaf).mkdir(parents=True)
-    (home / NEW_ROOT / "seats/eve/subscriptions/kith").write_text(SEAT_NOTE)
-    (home / NEW_ROOT / "sessions/s1/subscriptions/kith").write_text("")
+    (home / NEW_ROOT / "seats/eve/subscriptions/juno").write_text(SEAT_NOTE)
+    (home / NEW_ROOT / "sessions/s1/subscriptions/juno").write_text("")
     done = _valias(generator, tmp_path, FLEET_LIVE, {}, FLEET_BOXES, env_over=UNSET)
     assert done.returncode == 0, done.stderr
     assert _fleet_shows(done) == (True, True)
-    assert f"kith@{HOST}" not in _rows(done.stdout)
-    assert "kith" not in done.stderr
+    assert f"juno@{HOST}" not in _rows(done.stdout)
+    assert "juno" not in done.stderr
 
 
 @needs_jq
@@ -2220,3 +2348,58 @@ def test_the_maps_are_byte_identical_when_the_verb_answers_todays_paths(
     assert before.returncode == after.returncode == 0, (before.stderr, after.stderr)
     assert after.stdout == before.stdout
     assert after.stderr.replace(str(tmp_path / "b"), "T") == before.stderr.replace(str(tmp_path / "a"), "T")
+
+
+# ── pi seats: their sidecars in the pi folder count live too ────────────────
+@needs_jq
+def test_a_pi_session_gets_its_seat_row_from_the_pi_folder(
+    generator: Path, tmp_path: Path
+) -> None:
+    done = _valias(generator, tmp_path, [], {}, ["p1", "pi"],
+                   pi_sessions=[{"session_id": "p1", "agent": "pi"}])
+    assert done.returncode == 0, done.stderr
+    assert f"pi@{HOST}\tpi@{HOST}, p1@{HOST}\n" in done.stdout
+
+
+@needs_jq
+def test_a_pi_sessions_subscription_gets_its_rows(generator: Path, tmp_path: Path) -> None:
+    done = _valias(generator, tmp_path, [], {}, ["p1", "pi", "atomnote"],
+                   subs={"sessions/p1/subscriptions/atomnote": ""},
+                   pi_sessions=[{"session_id": "p1", "agent": "pi"}])
+    assert done.returncode == 0, done.stderr
+    assert _rows(done.stdout)[f"atomnote@{HOST}"] == f"atomnote@{HOST}, p1@{HOST}"
+
+
+@needs_jq
+def test_a_run_inside_a_pi_session_is_not_refused(generator: Path, tmp_path: Path) -> None:
+    done = _valias(generator, tmp_path, [{"session_id": "s1", "agent": "ivan"}], {},
+                   ["s1", "p1", "ivan", "pi"],
+                   pi_sessions=[{"session_id": "p1", "agent": "pi"}],
+                   env_over={"CLAUDE_CODE_SESSION_ID": "p1"})
+    assert done.returncode == 0, done.stderr
+    assert f"pi@{HOST}\tpi@{HOST}, p1@{HOST}\n" in done.stdout
+
+
+@needs_jq
+def test_no_pi_folder_is_not_an_error_and_the_map_is_the_same(
+    generator: Path, tmp_path: Path
+) -> None:
+    args = ([{"session_id": "s1", "agent": "ivan"}], {}, ["s1", "ivan"])
+    a = _valias(generator, tmp_path / "a", *args)
+    (tmp_path / "b").mkdir()
+    b = _valias(generator, tmp_path / "b", *args)
+    assert not (tmp_path / "b" / "pi-sidecars").exists()
+    assert b.returncode == 0, b.stderr
+    assert b.stdout == a.stdout and b.stdout != ""
+
+
+@needs_jq
+def test_a_pi_sidecar_whose_pid_is_not_running_is_not_live(
+    generator: Path, tmp_path: Path
+) -> None:
+    done = _valias(generator, tmp_path, [{"session_id": "s1", "agent": "ivan"}], {},
+                   ["s1", "p1", "ivan", "pi"],
+                   pi_sessions=[{"session_id": "p1", "agent": "pi", "alive": False}])
+    assert done.returncode == 0, done.stderr
+    assert "p1@" not in done.stdout
+    assert _seat_rows(done.stdout, "pi") == []

@@ -109,7 +109,7 @@ def test_a_reply_to_mail_at_the_seat_is_named(replying):
     r, said = run("beta", "-s", "re", "-f", str(replying.body), "-r", "<p1@h.session-mail>", "--json")
     assert r.exit_code == 0 and said["sent"] == "yes", r.output
     assert not any("declared address" in n for n in said["notices"]), said["notices"]
-    assert replying.wire().startswith(b"From: Alpha <alpha>\n")
+    assert replying.wire().startswith(b"From: Alpha <alpha+35bf6365>\n")  # SEAT+SHORT
 
 
 def test_a_reply_to_mail_at_the_session_id_goes_out_from_it_unnamed(replying):

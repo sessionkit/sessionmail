@@ -1,7 +1,7 @@
 """The MAIL DROP: delivery into this host's maildirs, for a host with no postfix.
 
 A host that does not run postfix can still take mail by a plain file drop.
-The pager already watches a maildir's new/ itself (kqueue plus a 1 s
+The pager already watches a maildir's new/ itself (a watch plus a 1 s
 poll) and needs no Dovecot, so the one thing a postfix-less host lacks is
 the thing that puts a message INTO the box. This is that thing, and nothing
 else.
@@ -329,19 +329,25 @@ def prepare(env: Mapping[str, str]) -> Maps:
 # ── resolution: what virtual(8) does with the two maps ───────────────────────
 
 def qualify(address: str, host: str,
-            me: Callable[[], frozenset[str]] | None = None) -> str | None:
+            me: Callable[[], frozenset[str]] | None = None,
+            keys: Mapping[str, object] | None = None) -> str | None:
     """`local@host`, lowercased, +ext kept; None when the domain is not this
     host. HOST is the NAME the map rows are keyed by; a domain is this host
     when it is HOST or under it (the tailnet FQDN), or, given ME (the IS-ME
     set, `Maps.names`, asked only for a domain that is not HOST), any name
     this machine has or had: the pin, the live hostname, LocalHostName,
     ComputerName slugged, localhost. A local domain is rewritten
-    to HOST, so `alpha@MacBook-Air` resolves as `alpha@<the NAME>`."""
+    to HOST, so `alpha@MacBook-Air` resolves as `alpha@<the NAME>`.
+    Given KEYS (the mailbox map), an address at any other domain is kept as
+    it is when the generator printed a row for it, +ext aside: a store's
+    realm address (`atomkit@fm.internal`)."""
     local, at, domain = address.strip().lower().partition("@")
     if not local:
         return None
     if at and not _host.matches(domain, {host}):
         if me is None or not _host.matches(domain, me()):
+            if keys is not None and f"{local.split('+', 1)[0]}@{domain}" in keys:
+                return f"{local}@{domain}"
             return None
     return f"{local}@{host}"
 
@@ -393,9 +399,15 @@ def plan(recipients: Sequence[str], maps: Maps) -> list[tuple[str, str, Path]]:
     out: list[tuple[str, str, Path]] = []
     seen: set[Path] = set()
     for original in recipients:
-        key = qualify(original, maps.host, maps.names)
+        key = qualify(original, maps.host, maps.names, maps.mailbox)
         if key is None:
-            misses.append(f"'{original}' is not on this host (the drop delivers locally only)")
+            domain = original.strip().lower().rpartition("@")[2]
+            if domain and any(k.endswith("@" + domain) for k in maps.mailbox):
+                # A realm this host has stores in: the name is wrong, not the host.
+                misses.append(f"'{original}': there is no mailbox row for that name at "
+                              f"{domain}, where this host has stores")
+            else:
+                misses.append(f"'{original}' is not on this host (the drop delivers locally only)")
             continue
         for final in expand(key, maps):
             box = box_for(final, maps)

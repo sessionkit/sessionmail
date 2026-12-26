@@ -3,7 +3,10 @@ everything in it.
 
 Hermetic: a maildir under tmp_path, deliveries made the way an MDA makes
 them (write tmp/, rename into new/), the detector run in-process with a
-long poll so that a fast wake PROVES the kqueue fired and not the poll.
+long poll so that a fast wake PROVES the watch rang and not the poll.
+
+Every test here runs over both watches: the kqueue, where the host has one,
+and new/'s mtime, which is what Linux gets.
 
 Each gate here was watched red before the module existed (SM-70 F16).
 """
@@ -11,6 +14,7 @@ Each gate here was watched red before the module existed (SM-70 F16).
 from __future__ import annotations
 
 import os
+import select
 import subprocess
 import sys
 import threading
@@ -23,6 +27,24 @@ from sessionmail import _detect
 
 LONG_POLL = 5.0     # a wake faster than this came from the watch, not the poll
 WANTED = [f"burst-{i}@example" for i in range(10)]
+
+#: The program with no kqueue: a child is a fresh interpreter, where a patch
+#: of this process never lands.
+HIDDEN = ("import runpy, select; vars(select).pop('kqueue', None); "
+          "runpy.run_module('sessionmail._detect', run_name='__main__', alter_sys=True)")
+PROGRAM = {"kqueue": [sys.executable, "-m", "sessionmail._detect"],
+           "mtime": [sys.executable, "-c", HIDDEN]}
+
+
+@pytest.fixture(autouse=True, params=["kqueue", "mtime"])
+def program(request, monkeypatch) -> list[str]:
+    """Which watch this run is over; the argv that runs the program with it."""
+    if request.param == "mtime":
+        monkeypatch.delattr(select, "kqueue", raising=False)
+    elif not hasattr(select, "kqueue"):
+        pytest.skip("this host has no kqueue")
+    assert _detect.has_kqueue() is (request.param == "kqueue")
+    return PROGRAM[request.param]
 
 
 def maildir(root: Path) -> Path:
@@ -182,7 +204,7 @@ def test_a_file_without_a_message_id_is_named_not_dropped(tmp_path):
 
 # --- follow: the pipeline ------------------------------------------------------
 
-def test_follow_hands_each_file_to_the_callback_once(tmp_path):
+def test_follow_hands_each_file_to_the_callback_once(tmp_path, program):
     """The version that does not exit: 'when a new message comes in, it
     calls something.' Three deliveries over time, each given once even
     though nothing is ever moved out of new/."""
@@ -214,15 +236,15 @@ def test_follow_hands_each_file_to_the_callback_once(tmp_path):
 
 # --- the program door --------------------------------------------------------------
 
-def run_detect(*args: str, **kw) -> subprocess.Popen:
+def run_detect(program: list[str], *args: str, **kw) -> subprocess.Popen:
     return subprocess.Popen(
-        [sys.executable, "-m", "sessionmail._detect", *args],
+        [*program, *args],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
 
 
-def test_the_program_prints_one_id_per_line_and_exits_0(tmp_path):
+def test_the_program_prints_one_id_per_line_and_exits_0(tmp_path, program):
     box = maildir(tmp_path)
-    proc = run_detect(str(box), "--timeout", "5")
+    proc = run_detect(program, str(box), "--timeout", "5")
     time.sleep(0.3)
     deliver(box, "cli-1@example")
     out, err = proc.communicate(timeout=10)
@@ -230,9 +252,9 @@ def test_the_program_prints_one_id_per_line_and_exits_0(tmp_path):
     assert out.splitlines() == ["<cli-1@example>"]
 
 
-def test_the_program_with_settle_prints_the_whole_burst(tmp_path):
+def test_the_program_with_settle_prints_the_whole_burst(tmp_path, program):
     box = maildir(tmp_path)
-    proc = run_detect(str(box), "--timeout", "5", "--settle", "0.3")
+    proc = run_detect(program, str(box), "--timeout", "5", "--settle", "0.3")
     time.sleep(0.3)
     burst(box, 0.02)
     out, err = proc.communicate(timeout=10)
@@ -240,31 +262,31 @@ def test_the_program_with_settle_prints_the_whole_burst(tmp_path):
     assert out.splitlines() == [f"<{m}>" for m in WANTED]
 
 
-def test_settle_rides_the_environment_too(tmp_path, monkeypatch):
+def test_settle_rides_the_environment_too(tmp_path, monkeypatch, program):
     box = maildir(tmp_path)
     env = dict(os.environ, **{_detect.SETTLE_VAR: "0.3"})
-    proc = run_detect(str(box), "--timeout", "5", env=env)
+    proc = run_detect(program, str(box), "--timeout", "5", env=env)
     time.sleep(0.3)
     burst(box, 0.02)
     out, err = proc.communicate(timeout=10)
     assert out.splitlines() == [f"<{m}>" for m in WANTED]
 
 
-def test_the_program_times_out_124_printing_nothing(tmp_path):
+def test_the_program_times_out_124_printing_nothing(tmp_path, program):
     box = maildir(tmp_path)
     proc = subprocess.run(
-        [sys.executable, "-m", "sessionmail._detect", str(box),
+        [*program, str(box),
          "--timeout", "0.3", "--poll", "0.05"],
         capture_output=True, text=True, timeout=10)
     assert proc.returncode == 124 and proc.stdout == ""
 
 
-def test_follow_exec_runs_the_command_per_wake(tmp_path):
+def test_follow_exec_runs_the_command_per_wake(tmp_path, program):
     """--follow --exec CMD: the ids reach CMD as arguments, one call per
     wake; the detector itself prints nothing."""
     box = maildir(tmp_path)
     log = tmp_path / "calls.log"
-    proc = run_detect(str(box), "--follow", "--exec", "sh", "-c",
+    proc = run_detect(program, str(box), "--follow", "--exec", "sh", "-c",
                       f'echo "$@" >> {log}', "_")
     time.sleep(0.3)
     deliver(box, "x-1@example")
@@ -277,13 +299,13 @@ def test_follow_exec_runs_the_command_per_wake(tmp_path):
     assert log.read_text().splitlines() == ["<x-1@example>", "<x-2@example>"]
 
 
-def test_paths_hands_the_hook_a_file_it_can_hardlink(tmp_path):
+def test_paths_hands_the_hook_a_file_it_can_hardlink(tmp_path, program):
     """The pipeline: hook -> hardlink into ride/new/. A hook
     needs the path, not the Message-ID; --paths gives it."""
     box = maildir(tmp_path)
     ride = tmp_path / "ride" / "new"
     ride.mkdir(parents=True)
-    proc = run_detect(str(box), "--timeout", "5", "--paths", "--follow",
+    proc = run_detect(program, str(box), "--timeout", "5", "--paths", "--follow",
                       "--exec", "sh", "-c", f'for f; do ln "$f" {ride}/; done', "_")
     time.sleep(0.3)
     name = deliver(box, "linked@example")
@@ -332,11 +354,11 @@ def test_link_into_refuses_a_missing_queue(tmp_path):
         _detect.link_into(got, [tmp_path / "nowhere"])
 
 
-def test_the_program_links_into_each_queue_and_still_prints(tmp_path):
+def test_the_program_links_into_each_queue_and_still_prints(tmp_path, program):
     box = maildir(tmp_path)
     q = tmp_path / "q"
     q.mkdir()
-    proc = run_detect(str(box), "--timeout", "5", "--link-into", str(q))
+    proc = run_detect(program, str(box), "--timeout", "5", "--link-into", str(q))
     time.sleep(0.3)
     name = deliver(box, "prog@example")
     out, err = proc.communicate(timeout=10)
@@ -407,12 +429,12 @@ def test_older_than_may_be_a_callable_re_read_at_every_scan(tmp_path):
     assert 0.25 <= took < 0.8, f"woke after {took:.2f}s"
 
 
-def test_the_program_older_than(tmp_path):
+def test_the_program_older_than(tmp_path, program):
     box = maildir(tmp_path)
     deliver(box, "cli-old@example")
     t0 = time.monotonic()
     proc = subprocess.run(
-        [sys.executable, "-m", "sessionmail._detect", str(box),
+        [*program, str(box),
          "--timeout", "5", "--older-than", "0.4"],
         capture_output=True, text=True, timeout=10)
     assert proc.returncode == 0 and proc.stdout.splitlines() == ["<cli-old@example>"]

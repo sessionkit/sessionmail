@@ -517,6 +517,7 @@ def test_the_listener_is_asked_only_when_the_step_would_be_todo(host, monkeypatc
     assert asked == []
 
 
+@pytest.mark.needs_localhost
 def test_listening_connects_to_a_real_scratch_socket():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

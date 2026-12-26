@@ -129,15 +129,20 @@ def test_the_built_in_lines_put_the_call_lines_above_the_priority_lines():
     """P-8 RULED: the call rule wins over a Priority rule on a voice turn."""
     assert [r.text for r in built_in().rules] == [
         "carry! from:$operator",
+        "ride linger:standby",
         "carry call:$me",
         "carry call:everyone",
+        "carry linger:open",
+        "carry linger:answer",
+        "carry linger:continue",
+        "ride linger:*",
         "ride priority:non-urgent",
         "carry priority:urgent from:$urgent",
         "wake to:$me",
         "ride *",
     ]
     got, errors = parse(BUILT_IN_TEXT, "built-in")
-    assert errors == () and len(got) == 7
+    assert errors == () and len(got) == 12
 
 
 def test_a_non_urgent_voice_turn_that_calls_me_wakes():

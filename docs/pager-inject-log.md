@@ -58,7 +58,7 @@ An **`inject` row** adds:
 | `hook_event_name` | from the hook's payload (`PostToolBatch`, `UserPromptSubmit`, `Stop`, `SessionStart`, `PreToolUse`); null for `monitor` and `listen` |
 | `tool_use_ids` | the batch's `tool_calls[].tool_use_id`, or the deny's `tool_use_id`; `[]` when there are none |
 | `chars` `lines` `tokens_est` `tok` | the size of the exact string emitted (`tokens_est` = max(1, chars // 4)) |
-| `items` | the mails behind the string, in order: `id` (Message-ID, or null), `kind` (`mail`/`heard`), `view` (`whole`/`text`/`header`/`count`/`pointer`: [outside mail][outside-pointer], no words given), `given` (its chars in the string), `in_mail` (the body's chars, or null), `cut` |
+| `items` | the mails behind the string, in order: `id` (Message-ID, or null), `kind` (`mail`/`heard`), `view` (`whole`/`text`/`header`/`count`/`pointer`: [outside mail][outside-pointer], no words given; `dup`: another copy of a Message-ID given in its place, `given: 0`; `own`: a mail this session sent itself, filed with no line, `given: 0`), `given` (its chars in the string), `in_mail` (the body's chars, or null), `cut` |
 | `items` on a monitor page | the one mail the line names by sender and subject is `view: header`, its `given` the characters that naming cost in the line (a voice turn: its heard header); every other mail on the page stays `view: count`, `given: 0`. A hand page's items are all `count`. The row still holds the Message-ID and sizes, never the words |
 | `superseded` `held` `past_budget` | how many mails were replaced, held back for room, or refused past the 8,000-char ride budget; counted, never listed |
 | `capped` | the cap that bit, if any: `give_by`, `room`, `batch` or `text` |
@@ -73,6 +73,10 @@ The **listener's own rows**, from `pager listen` and the monitor, carry the enve
   running totals. A monitor that follows a `/clear` to a new session id writes its `exit` with
   `followed: <new sid>` and `code: null`. A SIGKILL leaves no `exit` row, and that absence is the signal.
 - `error`: `what`. A write the listener depends on failed, or `capture full`.
+
+The **batch hook's `over` row** (`via: batch`): one for each batch that could end the turn, which is a batch whose
+one call is a `mouth say --over` with the `over` switch on. It carries `tool_use_ids`, `stop` (did the turn end
+there) and `why` (`over` when it did, else the first condition that failed). No other batch writes one.
 
 `marks` is unchanged: these rows replace an earlier release's lifecycle lines.
 

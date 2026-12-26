@@ -513,6 +513,7 @@ def test_etime_seconds(text, seconds):
     assert _seat.etime_seconds(text) == seconds
 
 
+@pytest.mark.needs_host  # the real process table: the fence runs no ps
 def test_claude_age_reads_a_real_pid():
     age = _seat.claude_age(os.getpid())
     assert age is not None and age >= 0

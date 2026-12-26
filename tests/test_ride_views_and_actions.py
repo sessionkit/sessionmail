@@ -143,9 +143,12 @@ def test_a_coalesced_line_counts_its_actions_and_spends_no_budget(judged):
     body = _words(1_900)
     _arrive(judged, _raw("eve@hq", "X-Original-To: alpha@hq", body=body, subject="own"))
     lines = _given().output.splitlines()
-    assert lines[0].startswith(f"[mail] {pager.GROUP_AFTER} for bridge"
-                               " - `message list` to see them (")
-    assert lines[0].endswith(f" {pager.GROUP_AFTER})"), lines[0]
+    # The own mail wakes the seat, so it is printed first (pager fix 1).
+    assert lines[0].endswith("(carry)") and " own " in lines[0], lines
+    count = next(ln for ln in lines if " - `message list` to see them" in ln)
+    assert count.startswith(f"[mail] {pager.GROUP_AFTER} for bridge"
+                            " - `message list` to see them (")
+    assert count.endswith(f" {pager.GROUP_AFTER})"), count
     assert body in lines
     assert not any(" past the " in ln for ln in lines)
 

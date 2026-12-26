@@ -126,9 +126,7 @@ def test_the_lines_live_in_one_file():
                           "settings_created_person", "settings_fault",
                           "settings_stranded", "settings_copied", "settings_drift", "not_yet", "listening_monitor", "no_monitor",
                           "ways_out", "deaf_monitor_missing", "deaf_monitor_ended",
-                          "deaf_not_listening", "monitor_ended", "born",
-                          # the line said where no listener can run (no kqueue)
-                          "cannot_listen"}
+                          "deaf_not_listening", "monitor_ended", "born"}
     assert pager.LINE_NOT_YET == lines["not_yet"].format(arm=pager.ARM_HOW)   # composed: state + arm.txt
     # SM-410: the off line is a state, never an order to arm
     # SM-726 do-003 (design.md (l3)): reworded to MUTED - the stamp mutes
@@ -172,10 +170,12 @@ def test_hooks_json_registers_both_events_through_the_shim():
     spec = json.loads((ROOT / "hooks/hooks.json").read_text())
     events = spec["hooks"]
     # PreToolUse is mail-guard's, not the pager's: tests/test_mail_guard_wiring.py
+    # PostToolUseFailure is the say that ends the turn's (tests/test_say_over.py), Bash only
     assert set(events) == {"SessionStart", "Stop", "PostToolBatch", "UserPromptSubmit",
-                           "PreToolUse"}
+                           "PreToolUse", "PostToolUseFailure"}
+    assert [g.get("matcher") for g in events["PostToolUseFailure"]] == ["Bash"]
     for event, verb in (("SessionStart", "start"), ("Stop", "stop"), ("PostToolBatch", "batch"),
-                        ("UserPromptSubmit", "batch")):
+                        ("UserPromptSubmit", "batch"), ("PostToolUseFailure", "error")):
         cmds = [h["command"] for group in events[event] for h in group["hooks"]]
         assert cmds == [f'"${{CLAUDE_PLUGIN_ROOT}}/hooks/pager-hook" {verb}'], cmds
     shim = ROOT / "hooks/pager-hook"

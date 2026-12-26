@@ -94,15 +94,20 @@ def decided(facts: Facts, *layers: Layer) -> tuple[str, str | None, str, bool]:
 def test_the_built_in_lines_are_the_amended_seven_in_order():
     assert [r.text for r in built_in().rules] == [
         "carry! from:$operator",
+        "ride linger:standby",
         "carry call:$me",              # P-8 RULED (do-013): the call lines
         "carry call:everyone",         # sit ABOVE the Priority lines
+        "carry linger:open",
+        "carry linger:answer",
+        "carry linger:continue",
+        "ride linger:*",
         "ride priority:non-urgent",
         "carry priority:urgent from:$urgent",
         "wake to:$me",
         "ride *",
     ]
     got, errors = parse(BUILT_IN_TEXT, "built-in")
-    assert errors == () and len(got) == 7
+    assert errors == () and len(got) == 12
 
 
 # ── the slice's criteria ─────────────────────────────────────────────────────

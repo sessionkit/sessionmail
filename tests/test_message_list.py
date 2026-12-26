@@ -210,7 +210,9 @@ def test_a_box_of_8416_prints_the_newest_40_and_says_how_many_it_hid(box):
     bulk(box, "alpha", 8416)
     r = run()
     assert r.exit_code == EX_OK, r.output
-    rows = r.output.splitlines()
+    # stdout: a box this big asks the index first, and the sandbox has none,
+    # so stderr says it read every header (pager fix 7).
+    rows = r.stdout.splitlines()
     assert len(rows) == 41, f"40 rows and a footer, got {len(rows)} lines"
     assert rows[0].startswith("8377 ")
     assert rows[39].startswith("8416 ")

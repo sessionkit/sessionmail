@@ -1323,6 +1323,20 @@ def test_one_copy_is_not_an_alarm(rig, tmp_path, monkeypatch):
     assert "DIVERGED" not in run("--timeout", "0").stderr
 
 
+def test_another_program_called_pager_is_no_copy(rig, tmp_path, monkeypatch):
+    """Debian and Ubuntu have a `pager` of their own: `less`."""
+    a, b, c = tmp_path / "bin-a", tmp_path / "bin-less", tmp_path / "bin-c"
+    _copy_of_pager(a, "pager, version 1.0.0")
+    _copy_of_pager(b, "less 590 (GNU regular expressions)")
+    monkeypatch.setenv("PATH", f"{a}:{b}")
+    rig.box()
+    assert "DIVERGED" not in run("--timeout", "0").stderr
+    _copy_of_pager(c, "pager, version 2.0.0")
+    monkeypatch.setenv("PATH", f"{a}:{b}:{c}")
+    said = run("--timeout", "0").stderr
+    assert "1.0.0" in said and "2.0.0" in said and "less" not in said
+
+
 def test_no_printable_string_in_pager_calls_a_return_a_failure():
     """specs/pager, "A fire is not a failure". Docstrings are excluded -
     this gate is about what a reader SEES."""

@@ -104,12 +104,15 @@ def _engine(exe: str, env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
 def _flatten(node) -> list[dict]:
     """notmuch's show JSON is a forest of [message, [replies]] pairs."""
     out: list[dict] = []
-    if isinstance(node, list):
-        for child in node:
-            out.extend(_flatten(child))
-    elif isinstance(node, dict) and "id" in node:
-        out.append(node)
-        out.extend(_flatten(node.get("replies") or []))
+    stack = [node]                  # popped last-first, so push in reverse
+    while stack:
+        item = stack.pop()
+        if isinstance(item, list):
+            stack.extend(reversed(item))
+        elif isinstance(item, dict) and "id" in item:
+            out.append(item)
+            replies = item.get("replies") or []
+            stack.append(replies)
     return out
 
 
@@ -165,6 +168,77 @@ def search(query: str, env: dict[str, str] | None = None) -> list[Message]:
         )
     messages.sort(key=lambda m: (m.timestamp, m.id))
     return messages
+
+
+def _answer(args: list[str], env: dict[str, str] | None = None) -> str:
+    """notmuch's stdout for ARGS (after the profile prefix). Raises
+    CouldNotLook: no engine, no profile, a timeout, or a non-zero exit."""
+    env = os.environ if env is None else env
+    exe = binary(env)
+    if shutil.which(exe) is None and not os.path.exists(exe):
+        raise CouldNotLook(f"no search engine: {exe!r} is not on the PATH")
+    prefix, child = _engine(exe, env)
+    try:
+        done = subprocess.run([*prefix, *args], capture_output=True, text=True,
+                              timeout=timeout(env), env=child)
+    except subprocess.TimeoutExpired as exc:
+        raise CouldNotLook(f"{exe} did not answer within {timeout(env):g}s") from exc
+    except OSError as exc:
+        raise CouldNotLook(f"{exe} could not be run: {exc}") from exc
+    if done.returncode != 0:
+        detail = (done.stderr or done.stdout or "").strip().splitlines()
+        raise CouldNotLook(f"{exe} exited {done.returncode}"
+                           + (f": {detail[0]}" if detail else ""))
+    return done.stdout or ""
+
+
+def database_path(env: dict[str, str] | None = None) -> str:
+    """The index's `database.path`, as its profile names it. Raises
+    CouldNotLook, and for an empty answer too."""
+    path = _answer(["config", "get", "database.path"], env).strip()
+    if not path:
+        raise CouldNotLook("the profile names no database.path")
+    if not os.path.isabs(os.path.expanduser(path)):
+        raise CouldNotLook(f"the profile's database.path is not a path: {path[:40]!r}")
+    return path
+
+
+def count(query: str, env: dict[str, str] | None = None) -> int:
+    """How many messages match QUERY. Raises CouldNotLook, and for an
+    answer that is not a whole number."""
+    text = _answer(["count", query], env).strip()
+    if not text.isdigit():
+        raise CouldNotLook(f"notmuch count answered {text[:40]!r}, not a number")
+    return int(text)
+
+
+def files(query: str, env: dict[str, str] | None = None, *,
+          sexp: bool = False) -> list[str]:
+    """Every file of every message matching QUERY, in any folder: notmuch's
+    `search --output=files`. With SEXP, QUERY is in notmuch's s-expression
+    syntax (`--query=sexp`), the one that can ask whether a mail carries a
+    header: `(Supersedes *)`. Raises CouldNotLook, and for an answer that
+    is not a JSON list of paths."""
+    syntax = ["--query=sexp"] if sexp else []
+    text = _answer(["search", "--output=files", "--format=json", *syntax, query], env)
+    try:
+        parsed = json.loads(text or "[]")
+    except json.JSONDecodeError as exc:
+        raise CouldNotLook(f"notmuch did not answer in JSON: {exc}") from exc
+    if not isinstance(parsed, list):
+        raise CouldNotLook("notmuch did not answer with a list of files")
+    return [str(f) for f in parsed if isinstance(f, str) and f]
+
+
+def quoted(value: str) -> str:
+    """VALUE as one quoted notmuch term: inside the quotes a `"` is doubled."""
+    return '"' + value.replace('"', '""') + '"'
+
+
+def sexp_quoted(value: str) -> str:
+    """VALUE as one quoted string of the s-expression syntax: inside the
+    quotes a backslash escapes a `"` and a backslash."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 #: OpenSpec spec `pager`, "A wake prints the message, never cats

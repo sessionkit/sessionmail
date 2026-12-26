@@ -253,6 +253,7 @@ def server():
 
 
 @pytest.mark.parametrize("case", CASES)
+@pytest.mark.needs_localhost
 def test_pull_imap_reads_its_password_and_writes_its_cursor_in_one_folder(
         host, monkeypatch, server, tmp_path, case):
     """Writer == reader, end to end through `main`: the password is read

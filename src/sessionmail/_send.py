@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 LIMIT_VAR = "SESSIONMAIL_SUBJECT_LIMIT"
@@ -138,6 +139,25 @@ _OFF = ("off", "0", "no")
 #: and `. ' -`. Anything else would need quoting, and a quoted phrase is
 #: where naive readers split on the wrong `<` or `@`.
 _SAFE_NAME = re.compile(r"[^\W_](?:[\w .'-]*[^\W_])?")
+
+
+def session_tagged(address: str, session: str, recipients: Sequence[str]) -> str:
+    """ADDRESS with `+SHORT` on its local part: SHORT is SESSION's first 8 hex, lowercased.
+
+    Unchanged when there is no usable session, the local part already has a
+    `+`, it is the session id (a DM answer), ADDRESS is a name-addr, or any
+    recipient is mouth (its readers query `from:SEAT@host`).
+    """
+    short = (session or "")[:8].lower()
+    if not re.fullmatch(r"[0-9a-f]{8}", short) or "<" in address:
+        return address
+    local, at, domain = address.partition("@")
+    if "+" in local or local.lower() == session.lower():
+        return address
+    for r in recipients:
+        if re.split(r"[+@]", r.strip(), maxsplit=1)[0].lower() == "mouth":
+            return address
+    return f"{local}+{short}{at}{domain}"
 
 
 def with_display_name(address: str, seat: str, session: str = "",

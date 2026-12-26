@@ -491,6 +491,17 @@ def resolve_box(box: str, env: dict[str, str] | None = None) -> tuple[Path, str]
         if _is_maildir(p):
             return p, f"path {p}"
         tried.append(f"no maildir at {p}")
+    if "@" in box and "/" not in box:
+        # A store's realm address (`atomkit@fm.internal`): the row that
+        # delivers it. Only an address at a domain that is NOT this host's,
+        # and only when a row answers; every other address goes on through
+        # the steps below, as it always did.
+        from . import _seat          # here, not at the top: _seat reads this module
+        at = _seat.box_via_address(box, env)
+        if at is not None:
+            return at[0], f"via map {at[1]}"
+        if _seat.address_elsewhere(box, env):
+            tried.append(f"no mailbox row delivers {box.strip().lower()} to a maildir")
     r = root(env)
     two = two_boxes(box, r)
     if two is not None:                      # two boxes, one name: the delivered one
@@ -507,7 +518,12 @@ def resolve_box(box: str, env: dict[str, str] | None = None) -> tuple[Path, str]
         found = _seat.box_via_map(box)
         if found is not None:
             return found[0], f"via map {found[1]}"
-        tried.append(f"no virtual_mailbox_maps row delivers {box}@<host> to a maildir")
+        from . import _postfix_tool
+        missing = _postfix_tool.postfix_missing()
+        if missing is not None:
+            tried.append(f"could not ask postfix: {missing}")
+        else:
+            tried.append(f"no virtual_mailbox_maps row delivers {box}@<host> to a maildir")
     raise NoSuchBox("; and ".join(tried))
 
 

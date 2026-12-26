@@ -145,6 +145,11 @@ MESSAGE_VALUE_FLAGS = {
     "--bcc",
     "--header",
     "--renderer",
+    # `--pipe`/`--also-pipe` name a command to run, like --renderer. The guard
+    # judges the subject; a seat that types `message send` in Bash has a shell
+    # already, so it allows them.
+    "--pipe", "--also-pipe",
+    "--part",
 }
 MESSAGE_BOOL_FLAGS = {"--no-body", "--raw", "--no-shorten", "--json", "-h", "--help"}
 # The values that are judged, and what the deny calls each.
@@ -796,9 +801,9 @@ def judge(args, cmd):
 # The table also holds rows that are neither a take nor a mark, each with its own
 # deny line (`SUBAGENT_SEAT_ROWS`): `memory init` (the whole verb), `memory
 # run` without --list, `message subscription add|remove`, `pager rule
-# add|remove` and `pager focus`. Their reads stay allowed: `memory
-# ls|tree|cat|wake`, `memory run --list`, `message subscription list`,
-# `pager rule list`, and `pager status --stopped` (it writes nothing). And
+# add|remove`, `pager linger close|out` and `pager focus`. Their reads
+# stay allowed: `memory ls|tree|cat|wake`, `memory run --list`, `message
+# subscription list`, `pager rule list`, a bare `pager linger`, and `pager status --stopped` (it writes nothing). And
 # `pager settings hooks on|off` and `pager settings hooks KEY on|off`, the
 # HOST's switches; the bare read, and `pager settings hooks KEY` alone, stay
 # allowed.
@@ -820,9 +825,9 @@ _HELP = ("-h", "--help")
 #: The bases whose words the table reads.
 SUBAGENT_BASES = ("message", "pager", "memory")
 #: The rows that neither take nor mark: what each would do as the seat,
-#: then its read-only way in the Bash door and in the MCP door. `memory run`
-#: and `pager rule add|remove` are not MCP tools, so their MCP way only
-#: points at a read.
+#: then its read-only way in the Bash door and in the MCP door. `memory run`,
+#: `pager rule add|remove` and `pager linger close|out` are not MCP tools, so
+#: their MCP way only points at a read.
 SUBAGENT_SEAT_ROWS = {
     "memory init": ("would write the SEAT's memory (mint its root and labels)",
                     "`memory ls /`, `memory tree`, `memory cat`",
@@ -838,6 +843,10 @@ SUBAGENT_SEAT_ROWS = {
                        "`pager_status`"),
     "pager rule remove": ("would change the SEAT's pager rules", "`pager rule list`",
                           "`pager_status`"),
+    "pager linger close": ("would write the SEAT's linger log (step back for the seat)",
+                           "`pager linger`", "`pager_linger`"),
+    "pager linger out": ("would write the SEAT's linger log (step back for the seat)",
+                         "`pager linger`", "`pager_linger`"),
     "pager focus": ("would change the SEAT's focus", "`pager status`", "`pager_status`"),
     # The host's switch, wider than a seat's state. `pager
     # settings` is hidden, so no MCP tool; the MCP way only points at a read.
@@ -951,6 +960,8 @@ def subagent_verb(base, rest):
         return "pager focus"        # sleep|off: the seat's focus, any mode
     if verb == "rule":
         return _noun_write("pager rule", args)
+    if verb == "linger":
+        return _noun_write("pager linger", args, ("close", "out"))
     if verb == "settings":
         return _settings_write(args)
     if verb == "status" and "--new" in args:
@@ -994,12 +1005,13 @@ def _settings_write(args):
     return None
 
 
-def _noun_write(noun, args):
-    """`NOUN add|remove`, the seat-state writes under a noun group, or None:
-    its `list`, a bare noun and a help only print. ARGS are the words after
-    the noun; the noun's group drops one leading `--` as the base's does."""
+def _noun_write(noun, args, writes=("add", "remove")):
+    """`NOUN add|remove` (or another WRITES), the seat-state writes under a
+    noun group, or None: its `list`, a bare noun and a help only print. ARGS
+    are the words after the noun; the noun's group drops one leading `--` as
+    the base's does."""
     sub = _past_dashdash(args)
-    if sub[:1] in (["add"], ["remove"]) and not any(v in _HELP for v in _before_cut(sub[1:])):
+    if sub[:1] and sub[0] in writes and not any(v in _HELP for v in _before_cut(sub[1:])):
         return noun + " " + sub[0]
     return None
 

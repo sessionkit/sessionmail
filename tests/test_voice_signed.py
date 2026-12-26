@@ -338,8 +338,9 @@ def test_unverified_voice_from_the_same_bytes_unsigned_is_fenced(rig, keeper_reg
     raw = turn()
     seam = _voice.signed_file(rig.file(raw), rig.env(keeper_reg))
     v = _views.view(parse(raw), "7", HOST, signed=seam)
-    assert v.kind == _views.TEXT and v.voice is False and v.unverified is True
-    assert v.chars == _views.TEXT_CAP
+    # Pager fix 3: the whole view to the voice ceiling, fenced, not voice.
+    assert v.kind == _views.WHOLE and v.voice is False and v.unverified is True
+    assert v.body[0] == _views.UNVERIFIED_FENCE and v.chars == _views.CEILING
     assert v.heard == _views.Heard(device="airpods", speaker="", verified=False)
     assert pager._earned(v) == ()
 

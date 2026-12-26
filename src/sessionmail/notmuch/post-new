@@ -198,6 +198,13 @@ from_addr() {
       print tolower(a)
     }' "$1" 2>/dev/null
 }
+# An address read as its seat: a `+` and exactly 8 lower-case hex (a
+# session's short id) dropped from just before the `@`, or from the end
+# when there is no `@`. alpha+1a2b3c4d@example.net gives alpha@example.net; alpha+repro-oracle@example.net
+# and alpha+1a2b3c4d5@example.net stay as they are. from_addr() itself is unchanged.
+seat_addr() {
+  printf '%s\n' "$1" | sed -E 's/\+[0-9a-f]{8}(@|$)/\1/'
+}
 printf '%s\n' "$carriers" \
   | while read -r f; do
       [ -n "$f" ] || continue
@@ -209,6 +216,7 @@ printf '%s\n' "$carriers" \
       id_query "$sup"; supq=$idq
       # The sender check. A carrier with no From can never match.
       cfrom=$(from_addr "$f")
+      cseat=$(seat_addr "$cfrom")
       if [ -z "$cfrom" ]; then
         [ -n "$cid" ] && { id_query "$cid"; printf '+supersedes-refused -- %s\n' "$idq"; }
         continue
@@ -222,7 +230,7 @@ printf '%s\n' "$carriers" \
       while read -r tf; do
         [ -n "$tf" ] || continue
         [ -r "$tf" ] || { verdict=pending; break; }
-        [ "$(from_addr "$tf")" = "$cfrom" ] || verdict=refused
+        [ "$(seat_addr "$(from_addr "$tf")")" = "$cseat" ] || verdict=refused
       done <<EOF
 $tfiles
 EOF
@@ -290,6 +298,9 @@ EOF
 # folder and take the same lock, and no caller's environment may move it.
 # The old path is a fallback, dropped one release after every peer reads
 # the new one on every host.
+# `message path --post-new` prints this folder (`_settings.post_new_leaf`,
+# pinned to post_new_state case by case in tests/test_notmuch_post_new.py):
+# a hand run of the command takes `lock` there, and asks rather than copies.
 #
 # Every failure here is silent toward notmuch: `true` and not `:`, because a
 # failed redirection on a POSIX special builtin exits a POSIX shell (dash),

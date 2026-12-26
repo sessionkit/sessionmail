@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import pytest
 
+from _shorttmp import short_tmp
+
 from test_sender import (EX_OK, EX_REFUSED, bin_dir, env, fake_sendmail, headers_of,  # noqa: F401
                          keyed, root, send, sender, verifier, fake_postfix)
 from test_message_send_json import run as json_send, world  # noqa: F401
@@ -149,13 +151,12 @@ def scratch_keyholder(monkeypatch):
     import re
     import shutil
     import subprocess
-    import tempfile
 
     tools = {t: shutil.which(t, path=REAL_PATH) for t in ("ssh-keygen", "ssh-agent", "ssh-add")}
     for tool, where in tools.items():
         if where is None:
             pytest.skip(f"{tool} not on this machine - the keyed path cannot be exercised")
-    d = tempfile.mkdtemp(prefix="sm-agent-", dir="/tmp")
+    d = short_tmp("sm-agent-")
     key = os.path.join(d, "k")
     subprocess.run([tools["ssh-keygen"], "-t", "ed25519", "-N", "", "-f", key, "-C", "test-seat"],
                    check=True, capture_output=True)

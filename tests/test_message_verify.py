@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import stat
 import sys
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -212,3 +213,96 @@ def test_the_verify_page_keeps_the_version_and_ambiguity_rules_and_the_exit_cont
     assert ("Exit, plain: 0 good · 1 bad signature · 2 unsigned · 3 usage or no such message. "
             "--trust: 0 FULL · 1 FAIL · 4 UNBLESSED · 5 ERROR (the test could not run) · 3 usage"
             ) in flat
+
+
+# ── identity v2: a From's session tag is read as its seat, in leg 2 ─────────
+#
+# A later packet puts each session's short id in From (`SEAT+SHORT@host`,
+# SHORT the first 8 hex of the session id). Leg 2 reads the From as SEAT
+# when SHORT is the SIGNER's own sid[:8]; another session's 8 hex stays and
+# mismatches. The mail is REALLY signed (a scratch key, the v1 shape built
+# by hand) and judged by the REAL verifier against a scratch registry cert.
+
+PASSED = (4, "TRUST: UNBLESSED reason=bless-absent")
+MISMATCH = (1, "TRUST: FAIL leg=2-registry reason=agent-mismatch")
+
+
+@pytest.fixture
+def signer(tmp_path, monkeypatch):
+    """A scratch ed25519 key, its signature-derived sid and a registry whose
+    one cert names agent `alpha`; the real verifier, no oracle."""
+    import base64
+    import hashlib
+    import shutil
+    import subprocess
+
+    if shutil.which("ssh-keygen") is None:
+        pytest.skip("no ssh-keygen to sign with")
+    home, tmp = tmp_path / "home", tmp_path / "tmp"
+    home.mkdir()
+    tmp.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("TMPDIR", str(tmp))
+    monkeypatch.delenv("SESSIONMAIL_MHS_ORACLE", raising=False)
+    key = tmp_path / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    kt, kb = Path(f"{key}.pub").read_text().split()[:2]
+    h = hashlib.sha256(base64.b64decode(kb)).digest()[:16].hex()
+    sid = f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
+    reg = tmp_path / "registry"
+    (reg / "certs").mkdir(parents=True)
+    (reg / "certs" / f"{sid}.cert").write_text(
+        f"session-birth-v1\nsession-id: {sid}\npubkey: {kt} {kb}\nagent: alpha\n")
+    monkeypatch.setenv("SESSION_REGISTRY", str(reg))
+
+    def sign(frm: str) -> Path:
+        from sessionmail import _sender
+        head = {"From": frm, "To": "uma", "Subject": "s",
+                "Date": "Sun, 09 Jun 2030 12:00:00 +0000", "Message-ID": "<1.2.3@hq.session-mail>"}
+        body = b"hello\n"
+        data = _sender.canonical(head["From"], head["To"], head["Subject"], head["Date"],
+                                 head["Message-ID"], body)
+        signed = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n",
+                                 "session-mail@example.com"],
+                                input=data, capture_output=True, check=True).stdout.decode()
+        b64 = "".join(ln for ln in signed.splitlines() if not ln.startswith("-----"))
+        lines = [f"{k}: {v}" for k, v in head.items()] + [
+            "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8",
+            (f"X-Session-Signature: v=1; a=sshsig; n=session-mail@example.com; "
+             f"h=from:to:subject:date:message-id; b={b64}")]
+        eml = tmp_path / f"{frm}.eml"
+        eml.write_bytes(("\n".join(lines) + "\n\n").encode() + body)
+        return eml
+
+    class Signer:
+        pass
+
+    s = Signer()
+    s.sid, s.sign = sid, sign
+    return s
+
+
+def trust_verdict(eml: Path) -> tuple[int, str]:
+    r = run(str(eml), "--trust")
+    assert "signature-crypto  : ✅ good" in r.output, r.output   # leg 1 passed
+    return r.exit_code, r.output.strip().splitlines()[-1]
+
+
+def test_a_from_tagged_with_the_signers_own_short_id_passes_leg_2(signer):
+    assert trust_verdict(signer.sign(f"alpha+{signer.sid[:8]}@example.net")) == PASSED
+
+
+def test_a_from_tagged_with_another_sessions_short_id_is_agent_mismatch(signer):
+    other = "deadbeef" if signer.sid[:8] != "deadbeef" else "0badf00d"
+    assert trust_verdict(signer.sign(f"alpha+{other}@example.net")) == MISMATCH
+
+
+def test_the_signers_own_tag_on_another_seat_is_agent_mismatch(signer):
+    """The tag drops only when it is the signer's own sid[:8], and what is left
+    must still be the cert's agent: alpha's key cannot pass as beta by adding
+    its own tag (Bruce's build note on egg/feat/ident-tag)."""
+    assert trust_verdict(signer.sign(f"beta+{signer.sid[:8]}@example.net")) == MISMATCH
+
+
+def test_an_untagged_from_passes_leg_2_as_before(signer):
+    assert trust_verdict(signer.sign("alpha@example.net")) == PASSED

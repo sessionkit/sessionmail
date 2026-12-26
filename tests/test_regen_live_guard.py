@@ -83,6 +83,8 @@ class Rig:
         self.bin.mkdir()
         self.postconf = _exe(self.bin / "fake-postconf", FAKE_POSTCONF)
         _exe(self.bin / "postmap", FAKE_POSTMAP)
+        # The fence runs no `ps`; the generator refuses an empty table: one row, pid 1, named by no sidecar.
+        _exe(self.bin / "ps", "#!/bin/sh\necho '    1 Thu Jan  1 00:00:00 2026'\n")
         self.pc_log = tmp / "postconf.log"
         self.postmap_log = tmp / "postmap.log"
         self.gen = self._patched_gen()

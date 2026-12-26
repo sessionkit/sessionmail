@@ -43,7 +43,7 @@ no(){ echo "FAIL  $1"; fail=$((fail+1)); }
 has(){ grep -qF -- "$1" <<<"$2"; }
 
 M="sm733-$$-$RANDOM$RANDOM"
-T="$(mktemp -d)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/mhs-timeout.XXXXXX")"
 cleanup(){
   local pid
   for pid in $(pgrep -f -- "$M"); do

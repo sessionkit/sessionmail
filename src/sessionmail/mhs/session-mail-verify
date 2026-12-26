@@ -235,6 +235,39 @@ def sid_from_blob(blob: bytes) -> str:
     h = hashlib.sha256(blob).digest()[:16].hex()
     return f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
 
+def header_text(msg, name: str) -> str:
+    # compat32 hands a header with raw 8-bit bytes back as an
+    # email.header.Header, which has no .strip(); str() it, as canonical() does.
+    return str(msg.get(name) or "")
+
+def birth_kind(msg) -> str:
+    return (header_text(msg, "Type") or header_text(msg, "Atom-Type")).strip().lower()
+
+def birth_refusal(msg, keyline: str, sid: str) -> str:
+    # A birth CLAIMS a key and an id in its own headers; they must be the
+    # signer's. "" for any mail that is not a birth, or a birth that commits.
+    if birth_kind(msg) != "birth":
+        return ""
+    pub = header_text(msg, "Pubkey").split()
+    if len(pub) < 2 or pub[:2] != keyline.split(" ")[:2]:
+        return "Pubkey is not the signing key"
+    got = header_text(msg, "Session-Id").strip().lower()
+    if not got or got != sid:
+        return "Session-Id does not re-derive from the signing key"
+    return ""
+
+def birth_check(msg, keyline, sid):
+    # Only for a good signature. Exits 1 on a refusal; prints a line only for a birth.
+    why = birth_refusal(msg, keyline, sid)
+    if why:
+        out(f"birth             : ❌ {why}")
+        leg1("bad", "birth-commitment")
+        if trust:
+            trust_fail("1-signature", "birth-commitment")
+        sys.exit(1)
+    if birth_kind(msg) == "birth":
+        out("birth             : ✅ id and key commit")
+
 def parse_sshsig(armor: str):
     lines = [l.strip() for l in armor.strip().splitlines() if l.strip()]
     if lines[0] != BEGIN or lines[-1] != END:
@@ -440,6 +473,12 @@ def run_trust(sid, keyline, msg):
     # An EMPTY reduction ('<>', '@host', no From) never matches: two
     # nothings are not one seat — fail closed.
     sender = local_part(msg.get("from", ""))
+    # A From `SEAT+SHORT`, SHORT the SIGNER's own sid[:8], is read as SEAT.
+    # Only the signer's own short id: another session's 8 hex stays, and so
+    # mismatches. local_part() and canonical() do NOT change (the signed
+    # reduction keeps the tag; changing it would break old signatures).
+    if len(sid) >= 8 and sender.endswith("+" + sid[:8]):
+        sender = sender[: -len("+" + sid[:8])]
     agent = local_part(fields["agent"])
     if not agent or agent != sender:
         out(f"registry-cert     : ❌ cert agent {agent!r} != From "
@@ -766,6 +805,7 @@ def verify_v2(S, raw_b, tags, msg):
             trust_fail("1-signature",
                        "bad-signature" if p1.returncode != 0 else "bad-principal")
         sys.exit(1)
+    birth_check(msg, keyline, sid)
     # 4. the parts: the signature is good, so p= is what the sender meant;
     # each leaf is named, so the verdict says WHICH part changed.
     # P= covers DECODED bytes and the CTE is unsigned, so a part whose
@@ -929,24 +969,34 @@ def main():
     data = canonical(msg)
     leg1(None)
 
-    with tempfile.NamedTemporaryFile("w", suffix=".sig", delete=False) as f:
-        f.write(armor)
-        sigfile = f.name
-    with tempfile.NamedTemporaryFile("w", suffix=".allowed", delete=False) as f:
-        f.write(f"{sid}@session {keyline}\n")
-        allowed = f.name
-
-    # 1. cryptographic validity against the embedded key (no trust store needed)
-    p1 = subprocess.run(
-        ["ssh-keygen", "-Y", "check-novalidate", "-n", ns, "-s", sigfile],
-        input=data, capture_output=True,
-    )
-    # 2. principal binding: <derived-sid>@session must map to the embedded key
-    p2 = subprocess.run(
-        ["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", f"{sid}@session",
-         "-n", ns, "-s", sigfile],
-        input=data, capture_output=True,
-    )
+    # The two files go once ssh-keygen has read them, as v2's do: v1 left
+    # both behind on every verify, in $TMPDIR, or in the cwd when no temp
+    # dir was writable.
+    tmp = []
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".sig", delete=False) as f:
+            f.write(armor)
+            tmp.append(f.name)
+        with tempfile.NamedTemporaryFile("w", suffix=".allowed", delete=False) as f:
+            f.write(f"{sid}@session {keyline}\n")
+            tmp.append(f.name)
+        # 1. cryptographic validity against the embedded key (no trust store needed)
+        p1 = subprocess.run(
+            ["ssh-keygen", "-Y", "check-novalidate", "-n", ns, "-s", tmp[0]],
+            input=data, capture_output=True,
+        )
+        # 2. principal binding: <derived-sid>@session must map to the embedded key
+        p2 = subprocess.run(
+            ["ssh-keygen", "-Y", "verify", "-f", tmp[1], "-I", f"{sid}@session",
+             "-n", ns, "-s", tmp[0]],
+            input=data, capture_output=True,
+        )
+    finally:
+        for t in tmp:
+            try:
+                os.unlink(t)
+            except OSError:
+                pass
 
     ok = p1.returncode == 0 and p2.returncode == 0
     out(f"signature-crypto  : {'✅ good' if p1.returncode == 0 else '❌ BAD'}")
@@ -961,6 +1011,7 @@ def main():
             trust_fail("1-signature",
                        "bad-signature" if p1.returncode != 0 else "bad-principal")
         sys.exit(1)
+    birth_check(msg, keyline, sid)
     # The crypto is good, so the five headers and the body string are
     # the sender's. Nothing else is signed, so the mail must also be in the v1
     # sender's exact shape, or a reader may show text the signature never saw.

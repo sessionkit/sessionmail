@@ -113,16 +113,18 @@ def test_the_built_ins_are_the_ruled_lines_in_order():
     (RULED, do-013): the two call lines above the Priority lines."""
     layer = built_in()
     assert layer.name == "built-in"
-    assert [r.text for r in layer.rules] == ["carry! from:$operator", "carry call:$me",
-        "carry call:everyone", "ride priority:non-urgent",
+    assert [r.text for r in layer.rules] == [
+        "carry! from:$operator", "ride linger:standby", "carry call:$me",
+        "carry call:everyone", "carry linger:open", "carry linger:answer",
+        "carry linger:continue", "ride linger:*", "ride priority:non-urgent",
         "carry priority:urgent from:$urgent", "wake to:$me", "ride *"]
-    assert [r.line for r in layer.rules] == [1, 2, 3, 4, 5, 6, 7]
+    assert [r.line for r in layer.rules] == list(range(1, 13))
 
 
 def test_the_built_in_text_parses_clean():
     got, errors = parse(BUILT_IN_TEXT, "built-in")
     assert errors == ()
-    assert len(got) == 7
+    assert len(got) == 12
 
 
 def test_nothing_starts_by_default():
@@ -146,10 +148,10 @@ def test_through_a_subscription_alias_it_rides_and_direct_it_wakes(roots):
     direct = mail(("From", "eve@hq"), ("To", f"ivan@{HOST}"),
                   ("X-Original-To", f"ivan@{HOST}"))
     got = judge(through, layers, ME, NOW)
-    assert (got.action, got.rule, got.layer, got.line) == ("ride", "ride *", "built-in", 7)
+    assert (got.action, got.rule, got.layer, got.line) == ("ride", "ride *", "built-in", 12)
     got = judge(direct, layers, ME, NOW)
-    # line 6: P-8 (do-013) put the two call lines above the Priority lines
-    assert (got.action, got.rule, got.layer, got.line) == ("wake", "wake to:$me", "built-in", 6)
+    # line 11: the linger lines sit above `wake to:$me`
+    assert (got.action, got.rule, got.layer, got.line) == ("wake", "wake to:$me", "built-in", 11)
 
 
 def test_a_subscription_copy_that_also_names_me_in_to_still_rides(roots):
@@ -208,8 +210,10 @@ def test_the_layers_come_in_d3_order(roots):
     assert names(layers) == ["locked", "session", "seat", "env", "built-in"]
     assert [[r.text for r in layer.rules] for layer in layers] == [
         ["wake! from:alerts@*"], ["ride from:kith@*"], ["ride from:*@delta.chat"],
-        ["wake x-project:atomnote"], ["carry! from:$operator", "carry call:$me",
-        "carry call:everyone", "ride priority:non-urgent",
+        ["wake x-project:atomnote"], [
+        "carry! from:$operator", "ride linger:standby", "carry call:$me",
+        "carry call:everyone", "carry linger:open", "carry linger:answer",
+        "carry linger:continue", "ride linger:*", "ride priority:non-urgent",
         "carry priority:urgent from:$urgent", "wake to:$me", "ride *"]]
 
 

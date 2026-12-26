@@ -430,6 +430,7 @@ def _sys_py_version() -> tuple[int, ...] | None:
     return tuple(int(x) for x in out) if len(out) == 3 else None
 
 
+@pytest.mark.needs_host
 @pytest.mark.parametrize("name", sorted(GUARDED))
 def test_the_guard_parses_and_refuses_on_a_real_old_python(tmp_path, name):
     """The same, on a REAL interpreter below 3.11 where this host has one

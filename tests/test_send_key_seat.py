@@ -35,10 +35,11 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
+
+from _shorttmp import short_tmp
 
 from test_sender import (EX_OK, EX_REFUSED, bin_dir, body_file, env, fake_sendmail,  # noqa: F401
                          headers_of, keyed, root, sender, verifier, fake_postfix)
@@ -240,6 +241,23 @@ def test_another_sessions_id_is_compared(sender, keyed, tmp_path, fake_sendmail)
     assert rc == EX_REFUSED and len(refusal_lines(err)) == 1
 
 
+def test_a_from_tagged_with_this_sessions_short_id_matches(sender, keyed, tmp_path, fake_sendmail):
+    """Identity v2 step 3: message send's From is SEAT+SHORT. Under must-sign
+    it sends, with no warning; it was refused before the mend."""
+    name_key(keyed, "keyseat.alpha seat")
+    keyed[VAR] = "1"
+    rc, _, err = send_as(sender, keyed, tmp_path, f"keyseat.alpha+{SID[:8]}")
+    assert rc == EX_OK, err
+    assert warnings(err) == []
+
+
+def test_another_sessions_short_tag_is_still_refused(sender, keyed, tmp_path, fake_sendmail):
+    name_key(keyed, "keyseat.alpha seat")
+    keyed[VAR] = "1"
+    rc, _, err = send_as(sender, keyed, tmp_path, "keyseat.alpha+deadbeef")
+    assert rc == EX_REFUSED and len(refusal_lines(err)) == 1
+
+
 # ── one reducer: the sender's own canon_addr, no second normaliser ───────────
 
 def test_both_sides_go_through_canon_addr(sender, keyed, monkeypatch):
@@ -376,7 +394,7 @@ def keyholder(monkeypatch):
     for tool, where in tools.items():
         if where is None:
             pytest.skip(f"{tool} not on this machine - the keyed path cannot be exercised")
-    d = tempfile.mkdtemp(prefix="sm802-", dir="/tmp")
+    d = short_tmp("sm802-")
     key = os.path.join(d, "k")
     pids = []
 

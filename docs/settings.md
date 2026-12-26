@@ -181,9 +181,7 @@ One switch for each mail hook, beside `hooks`:
   guard that is broken ([the mail guard][mail-guard]).
 - **The DEAF check** on a `pager_required` seat is under no switch. With
   all four off, a required seat that nothing hears still says DEAF. Only
-  `SESSIONMAIL_PAGER=off` silences it. On a platform where no listener can
-  run (no kqueue), the PostToolBatch hook names the platform instead, and
-  the Stop hook says nothing ([the pager][pager]).
+  `SESSIONMAIL_PAGER=off` silences it ([the pager][pager]).
 - **Host only.** Each is read from the host `mail.json` alone: not
   `mail.d/`, not a seat or session layer, and no variable.
 - **Set one** with `pager settings hooks KEY on|off`. It writes that one key
@@ -295,12 +293,20 @@ The settings named for postfix. A map:
 | `generator`    | `PATH`, then `<root>/.postfix/`, then the package's copy | `SESSIONMAIL_VMAILBOX_GEN` |
 | `relay_domain` | `relay.home`                                     | `SESSIONMAIL_RELAY_DOMAIN` |
 | `origin`       | postfix's `myorigin`                             | `SESSIONMAIL_ORIGIN`       |
+| `from_domain`  | none: postfix's `myorigin`, in transit           | `SESSIONMAIL_FROM_DOMAIN`  |
 
 - `generator` is the map generator, `vmailbox-gen`. The file drop runs it
   too, to print where an address lands; it writes maps only for a mail
   server.
 - `relay_domain` is where a session-shaped address that misses on this host
   is relayed. `origin` is the domain a bare address is completed with.
+- `from_domain` is the domain the postfix path completes a bare From with
+  before it signs, so the envelope sender follows. Unset, From goes bare and
+  postfix appends its `myorigin`. It is for a second account on one machine,
+  such as a realm, whose mail must not read as the first account's. The
+  sender's own bare addresses (`SEAT`, `SEAT+memory`, any `SEAT+tag`) get it
+  too, or `myorigin` would deliver them to the first account's twin; every
+  other bare recipient goes as typed.
 
 ### pull
 
@@ -478,7 +484,7 @@ read beside them, each in its own way:
 | `SESSION_REGISTRY`           | `registry`                            | wins when set                                   |
 | `SESSIONMAIL_SENDMAIL`, `SESSIONMAIL_ROOT`, `SESSIONMAIL_HOST`, `MAGICDNS_SUFFIX` | `sendmail`, `root`, `host`, `magicdns_suffix` | wins over every layer when set and not empty |
 | `SESSIONMAIL_NOTMUCH`, `SESSIONMAIL_NOTMUCH_TIMEOUT`, `SESSIONMAIL_NOTMUCH_REFRESH`, `SESSIONMAIL_NOTMUCH_PROFILE` | `notmuch.command`, `.timeout`, `.refresh`, `.profile` | wins over every layer when set and not empty |
-| `SESSIONMAIL_VMAILBOX_GEN`, `SESSIONMAIL_RELAY_DOMAIN`, `SESSIONMAIL_ORIGIN` | `postfix.generator`, `.relay_domain`, `.origin` | wins over every layer when set and not empty |
+| `SESSIONMAIL_VMAILBOX_GEN`, `SESSIONMAIL_RELAY_DOMAIN`, `SESSIONMAIL_ORIGIN`, `SESSIONMAIL_FROM_DOMAIN` | `postfix.generator`, `.relay_domain`, `.origin`, `.from_domain` | wins over every layer when set and not empty |
 | `SESSIONMAIL_PULL_*` (`SESSIONMAIL_PULL_IMAP_HOST`, ...) | `pull.*` (`pull.imap_host`, ...) | wins over every layer when set and not empty |
 | `SESSIONMAIL_SUBSCRIBE`      | `subscriptions`                       | copied once, at birth, into a session file      |
 | `EMAIL`, `TM_AGENT_ADDRESS`  | `address`                             | `pager listen` writes the key from it           |

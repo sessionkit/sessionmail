@@ -62,6 +62,49 @@ def cli() -> None:
     _seat.drop_inherited()   # first, before anything resolves
 
 
+def _dm_copy_wins(path: str, parent_id: str, session: str) -> str:
+    """THE TIE RULE, and the only place it lives (changes/reply-dm-copy-tie,
+    PROPOSED, and kept small so it is easy to reverse): "when copies of one
+    Message-ID tie, the DM copy wins".
+
+    PATH is the first copy of PARENT_ID the newest-first lookup found. Its
+    TIES are the copies in the same dir delivered in the same second (the
+    same `epoch_second` name prefix): one message posted to both the session
+    id and the seat lands in the session box twice, once per original
+    recipient, in one second (measured: 13 such pairs on one host). Only those
+    names are read; nothing else in the box is. Among PATH and its ties the
+    copy whose `X-Original-To` reaches the SESSION id - the DM copy - wins,
+    in either name order; with no DM copy, PATH stands.
+
+    Copies delivered a second or more apart are NOT ties: the newest copy
+    wins there, with no DM preference, because the lookup reads it first."""
+    from . import _sender
+    d, name = os.path.split(path)
+    second = _sender.epoch_second(name)
+    if not second or session in ("", "-"):
+        return path
+    try:
+        ties = sorted((n for n in os.listdir(d)
+                       if n != name and n.startswith(second + ".")), reverse=True)
+    except OSError:
+        return path
+    if not ties:
+        return path
+    dm = _seat.fold_address(session)
+    for candidate in [path, *(os.path.join(d, n) for n in ties)]:
+        try:
+            head = _sender._head(candidate)
+        except OSError:
+            continue
+        if not any(v.strip().strip("<>") == parent_id
+                   for v in _sender.header_values(head, "Message-ID")):
+            continue
+        to = _sender.header_values(head, "X-Original-To")
+        if to and _seat.answers_to(to[0].strip()) == dm:
+            return candidate
+    return path
+
+
 def _reply_from(parent_id: str, declared: str) -> tuple[str, str]:
     """(the `From:` for a reply to PARENT_ID, a note when it is not obvious).
 
@@ -102,10 +145,16 @@ def _reply_from(parent_id: str, declared: str) -> tuple[str, str]:
         # the walk for what it misses), scoped to THIS box: the copy that
         # matters is the one delivered here, not a Cc'd copy in another seat's
         # box. Parsing every message in both boxes cost 4.3 s a reply (11,773
-        # files; profiled).
+        # files; profiled). The walk reads new/ and the newest names first: a
+        # reply's parent has usually just arrived and is not indexed yet, and
+        # in filesystem order it cost about half the box (measured: 28,668 of
+        # 41,925 heads for the newest file in cur/).
         try:
             d = _maildir.box_dir(box)
-            path = _sender.find_parents(d, {parent_id}, os.environ).get(parent_id)
+            path = _sender.find_parents(d, {parent_id}, os.environ,
+                                        newest=True).get(parent_id)
+            if path is not None:
+                path = _dm_copy_wins(path, parent_id, session)
         except Exception:
             # A box that will not open is not a reason to refuse a send; it
             # is a reason to fall back and say so, which the tail does.
@@ -143,8 +192,7 @@ def _reply_from(parent_id: str, declared: str) -> tuple[str, str]:
 is a file or nothing: an inline body is refused, so a heredoc cannot
 send an empty message and exit 0. An unknown -r/--supersedes id still
 sends, with a warning; a malformed one is refused. --supersedes takes
-ONE id, so one mail retires one item; repeat the flag and only the last
-counts, with no warning. Prints the id on stdout.
+ONE id: repeat the flag and only the last counts. Prints the id on stdout.
 --message-id sends under an id you chose, a NEW one at this host's bare
 short name (<x@HOST>): one another host's, ending .session-mail, or the
 id it replies to is refused, and nothing is sent.
@@ -167,8 +215,7 @@ render failed"""
 @click.option("-r", "--in-reply-to", metavar="ID",
               help="thread onto ID (In-Reply-To and References)")
 @click.option("--supersedes", metavar="ID",
-              help="this REPLACES ID; the old stays as provenance. ONE id: "
-                   "given twice, only the last counts")
+              help="this REPLACES ID; the old stays as provenance. ONE id")
 @click.option("--message-id", metavar="ID",
               help="a NEW id for this mail, never the one it replies to; the "
                    "part after @ must be this host's bare short name: <x@HOST>")
@@ -178,8 +225,14 @@ render failed"""
               help="as --cc, and no other recipient sees it")
 @click.option("--header", metavar="'NAME: V'", multiple=True,
               help="any header but send's own, repeatable")
+@click.option("--part", metavar="FILE", multiple=True,
+              help="another form of the body, by extension; repeatable")
+@click.option("--pipe", "pipe", metavar="CMD",
+              help="CMD reads the signed mail, not the MTA")
+@click.option("--also-pipe", "also_pipe", metavar="CMD",
+              help="CMD also reads it, after the MTA accepts")
 @click.option("--raw", is_flag=True,
-              help="never render: single-part, byte-exact")
+              help="never render a page; the body byte-exact")
 @click.option("--renderer", metavar="PATH",
               help="render with PATH, not the built-in")
 @click.option("--no-shorten", is_flag=True,
@@ -188,7 +241,8 @@ render failed"""
               help="JSON on stdout: sent, id or KIND, notices, subject")
 def send(to: tuple[str, ...], subject: str, body_file: str | None, no_body: bool,
          in_reply_to: str | None, supersedes: str | None, message_id: str | None,
-         cc: tuple[str, ...], bcc: tuple[str, ...], header: tuple[str, ...], raw: bool,
+         cc: tuple[str, ...], bcc: tuple[str, ...], header: tuple[str, ...],
+         part: tuple[str, ...], pipe: str | None, also_pipe: str | None, raw: bool,
          renderer: str | None, no_shorten: bool, as_json: bool) -> None:
     """message send - send one message to one or more addresses; print its id
 
@@ -303,6 +357,11 @@ def send(to: tuple[str, ...], subject: str, body_file: str | None, no_body: bool
                            "the message (a subject ending ' EOM' implies it)", usage=True,
                    either_door="no body given: give one, or say no-body when the subject "
                                "IS the message (a subject ending ' EOM' implies it)")
+    if part and no_body:
+        refuse("usage", "--part with no body: a part is one more form of the body, and "
+                        "this mail has none; give one with -f FILE", usage=True,
+               either_door="a part with no body: a part is one more form of the body; "
+                           "give a body")
     tmp = None
     if body_file == "-":
         # the authored page: `-f -` reads stdin. Bytes, not a shell string:
@@ -331,6 +390,7 @@ def send(to: tuple[str, ...], subject: str, body_file: str | None, no_body: bool
         sender, why = _reply_from(_maildir.bare_id(in_reply_to), sender)
         if why:
             notice(f"message send: {why}")
+    sender = _send.session_tagged(sender, _seat.session_id(), [*to, *cc, *bcc])
     # The package's own sender is THE sender: one core function sends mail,
     # in Python. The bash takes a send only when a seat names it in
     # $SESSIONMAIL_SEND_ORACLE, for one release - and never for --json or a
@@ -367,8 +427,10 @@ def send(to: tuple[str, ...], subject: str, body_file: str | None, no_body: bool
     # `is not None`, not truthiness: an EMPTY id must reach
     # `validate` and be refused, never fall through to the bash unsaid.
     chosen = message_id is not None
+    # The bash cannot pipe: --pipe/--also-pipe always take the package's sender.
+    piped = pipe is not None or also_pipe is not None
     if (as_json or custom or chosen or changed or must_sign or v2 or dropping or unsent or short
-            or _send.oracle() is None):
+            or part or piped or _send.oracle() is None):
         from . import _sender   # only this road needs it
 
         if _send.os.environ.get(_send.ORACLE_VAR):
@@ -381,6 +443,8 @@ def send(to: tuple[str, ...], subject: str, body_file: str | None, no_body: bool
             why = ("--json" if as_json else
                    "--header " + ", ".join(k for k, _ in custom) if custom else
                    "--message-id (the bash has no such flag)" if chosen else
+                   "--part (the bash cannot carry a part)" if part else
+                   "--pipe/--also-pipe (the bash cannot pipe)" if piped else
                    "a shortened subject (its X-Original-Subject)" if changed else
                    f"${_sender.REQUIRE_SIGNATURE} (the bash cannot refuse an unsigned send)"
                    if must_sign else
@@ -403,7 +467,8 @@ def send(to: tuple[str, ...], subject: str, body_file: str | None, no_body: bool
                               raw="--raw" in extra,
                               renderer=renderer, task=carried.get("--task", ""),
                               project=carried.get("--project", ""), headers=custom,
-                              original_subject=original if changed else "")
+                              original_subject=original if changed else "",
+                              part_files=list(part), pipe=pipe, also_pipe=also_pipe)
         try:
             receipt = _sender.send_request(req, _send.oracle_env(renderer))
         except _sender.Refused as r:
@@ -625,6 +690,124 @@ def _default_box() -> str:
     return seat
 
 
+#: A box with more rows than this asks the index (notmuch) what a cut listing
+#: must know of the rows it does not open. Below it, every header block is
+#: read, as before: a few thousand opens take well under a second, and a
+#: small box needs no index at all.
+FAST_LIST_ROWS = 2_000
+#: The most Message-IDs one notmuch query names.
+_IDS_PER_QUERY = 200
+
+
+class _FromIndex:
+    """What a cut `list` knows of a big box with the index's help (pager fix 7).
+
+    WALKED: row index -> (Message-ID, Supersedes) for each row whose header
+    block was read, newest first, until the cut had its rows. SUPERSEDED:
+    every id a mail in the box supersedes, by the index and by the rows read.
+    For a row never read, by its file's maildir key: SUPERSEDED_KEYS (its id
+    is superseded), READ_KEYS and DONE_KEYS (this session marked it read, or
+    done and not read)."""
+
+    def __init__(self) -> None:
+        self.walked: dict[int, tuple[str, str]] = {}
+        self.superseded: set[str] = set()
+        self.superseded_keys: set[str] = set()
+        self.read_keys: set[str] = set()
+        self.done_keys: set[str] = set()
+
+
+def _ids_query(ids: "set[str]") -> "list[str]":
+    """IDS as notmuch queries, at most _IDS_PER_QUERY each."""
+    ordered = sorted(ids)
+    return [" or ".join(f"id:{_notmuch.quoted(i)}" for i in ordered[k:k + _IDS_PER_QUERY])
+            for k in range(0, len(ordered), _IDS_PER_QUERY)]
+
+
+def _keys_in(box_path: Path, ids: "set[str]") -> "set[str]":
+    """The maildir keys of BOX_PATH's files whose Message-ID is in IDS, by
+    the index (a file renamed since it was indexed keeps its key)."""
+    out: set[str] = set()
+    for query in _ids_query(ids):
+        for name in _notmuch.files(query):
+            f = Path(name)
+            if _in_box(f, box_path):
+                out.add(_maildir._key(f))
+    return out
+
+
+def _in_box(f: Path, box_path: Path) -> bool:
+    """Is the file F, as the index names it, in BOX_PATH's new/ or cur/? The
+    index names a file under its database path as written, which may differ
+    from BOX_PATH (resolved) by a symlink, so the directory is resolved."""
+    return f.parent.name in ("new", "cur") and f.parent.parent.resolve() == box_path
+
+
+def _from_index(box: str, box_rows: "list[_maildir.Row]", rows: int,
+                marks: "dict[str, set[str]] | None") -> "_FromIndex | str":
+    """What a cut listing of BOX needs, reading the header blocks of the
+    newest rows only, and asking the index (notmuch) the rest. A str is why
+    the index could not answer: the caller reads every header, as before.
+
+    1. The superseded set: the box's mails that carry a Supersedes, by the
+       index (the box's folder and the indexed `Supersedes` header, asked in
+       the s-expression syntax, `(Supersedes *)`); their header blocks are
+       read for the ids. The infix `Supersedes:*` is not that question: it
+       is the word "supersedes" in any field.
+    2. The newest rows, newest first, until ROWS of them would be shown: a
+       row read adds its own Supersedes to the set, so a correction the
+       index has not reached yet still hides what it corrects when it is
+       among them.
+    3. For the rows never read, which file holds a superseded id, and with
+       MARKS (`--unread`) which holds an id this session marked read or
+       done: by the index, by Message-ID.
+
+    The rows still come from the names (`scan`), so a row's number is the
+    number a full listing gives it. A mail the index has not reached is
+    taken as neither superseded nor marked."""
+    try:
+        box_path = _maildir.box_dir(box).resolve()
+        root = Path(_notmuch.database_path()).expanduser().resolve()
+        folder = os.path.relpath(box_path, root)
+        if folder == os.curdir or folder.startswith(os.pardir):
+            return f"the box is outside the index's database ({root})"
+        within = f"folder:{_notmuch.quoted(folder)}"
+        if _notmuch.count(within) == 0:
+            return "the index holds nothing in this box"
+        facts = _FromIndex()
+        carriers = f"(and (folder {_notmuch.sexp_quoted(folder)}) (Supersedes *))"
+        for name in _notmuch.files(carriers, sexp=True):
+            f = Path(name)
+            if _in_box(f, box_path) and f.is_file():
+                _mid, sup = _maildir.row_ids(f)
+                if sup:
+                    facts.superseded.add(sup)
+        shown = 0
+        for r in reversed(box_rows):
+            if shown >= rows:
+                break
+            mid, sup = _maildir.row_ids(r.path)
+            facts.walked[r.index] = (mid, sup)
+            if sup:
+                facts.superseded.add(sup)
+            if mid and mid in facts.superseded:
+                continue
+            if marks is not None and not _maildir.is_unread(marks.get(mid, set())):
+                continue
+            shown += 1
+        if len(facts.walked) < len(box_rows):
+            facts.superseded_keys = _keys_in(box_path, facts.superseded)
+            if marks is not None:
+                read = {m for m, own in marks.items() if "read" in own}
+                done = {m for m, own in marks.items()
+                        if not _maildir.is_unread(own) and "read" not in own}
+                facts.read_keys = _keys_in(box_path, read)
+                facts.done_keys = _keys_in(box_path, done)
+        return facts
+    except (_notmuch.CouldNotLook, _maildir.NoSuchBox, OSError, ValueError) as exc:
+        return str(exc) or type(exc).__name__
+
+
 @cli.command(
     "list",
     cls=PageCommand,
@@ -639,7 +822,10 @@ session has none yet). Name a BOX to list another - the one you sent to.
 Never opens a body; costs a few tokens per row. The index it prints is
 what `read` takes - the box's own, oldest first over new/ and cur/, so a cut
 listing and a full one number a row the same. Without -n you get the newest
-40; the last line says how many rows it hid. A draft (a `D` file: a turn
+40; the last line says how many rows it hid. A cut listing of a box over
+2,000 rows with no --from/--subject/--to reads only its newest rows and
+asks the index (notmuch) about the rest; when the index cannot answer it
+reads every row, and stderr says so. A draft (a `D` file: a turn
 still being written) is never listed, numbered or counted; the last line
 says how many drafts it left out.
 
@@ -682,7 +868,6 @@ def list_(box: str | None, unread: bool, from_: str | None, subject: str | None,
         # row a filter reads (--from/--subject/--to, when given) and a row
         # that is printed. Every count stays the count it was.
         box_rows, drafts = _maildir.scan(box)
-        heads = [_maildir.row_ids(r.path) for r in box_rows]
     except _maildir.NoSuchBox as exc:
         click.echo(f"message list: {exc}", err=True)
         raise SystemExit(EX_REFUSED)
@@ -704,15 +889,46 @@ def list_(box: str | None, unread: bool, from_: str | None, subject: str | None,
             marks = _seat.read_marks(_seat.resolve(), _seat.session_id())
         except _seat.NoIdentity:
             marks = {}
-    superseded = {supersedes for _mid, supersedes in heads if supersedes}
+    filtered = bool(from_) or pattern is not None or to is not None
+    # Pager fix 7: a cut, unfiltered listing of a big box reads the header
+    # blocks of its newest rows only, and asks the index the rest (one
+    # heard box: 92,510 files, 23 s to list two rows). Same rows, same
+    # numbers, same footer; when the index cannot answer, every header
+    # block is read, as before, and stderr says so.
+    fast: "_FromIndex | None" = None
+    if not filtered and rows is not None and len(box_rows) > FAST_LIST_ROWS:
+        got = _from_index(box, box_rows, rows, marks if unread else None)
+        if isinstance(got, str):
+            click.echo(f"message list: the index could not answer for {box} ({got}); "
+                       "reading every header", err=True)
+        else:
+            fast = got
+    if fast is None:
+        heads = {r.index: _maildir.row_ids(r.path) for r in box_rows}
+        superseded = {supersedes for _mid, supersedes in heads.values() if supersedes}
+    else:
+        heads, superseded = fast.walked, fast.superseded
     hidden: dict[str, int] = {}
 
     def hide(why: str) -> None:
         hidden[why] = hidden.get(why, 0) + 1
 
-    filtered = bool(from_) or pattern is not None or to is not None
     shown = []
-    for r, (message_id, _supersedes) in zip(box_rows, heads):
+    for r in box_rows:
+        if r.index not in heads:
+            # A row the fast listing never read: older than every row it
+            # will print, so it is hidden, by the reason the index gives.
+            key = _maildir._key(r.path)
+            if key in fast.superseded_keys:
+                hide("superseded")
+            elif unread and key in fast.read_keys:
+                hide("marked read (--unread)")
+            elif unread and key in fast.done_keys:
+                hide("marked done (--unread)")
+            else:
+                shown.append(r)
+            continue
+        message_id, _supersedes = heads[r.index]
         if message_id and message_id in superseded:
             hide("superseded"); continue
         # One definition of unread (`_maildir.is_unread`, shared with the
@@ -1404,17 +1620,23 @@ def mark(ids: tuple[str, ...], mark_: str, reason: str) -> None:
 
 WHERE_FLAGS = (
     ("--root", "root", "the mail root (the tree postfix serves), not a box"),
-    ("--boxes", "boxes", "the folder boxes live in (stores/; agents/ on an old tree)"),
+    ("--boxes", "boxes", "the folder boxes live in (stores/; agents/ on old trees)"),
     ("--generator", "generator", "this host's vmailbox-gen; exit 2 when none exists"),
     ("--notmuch-config", "notmuch", "sessionmail's notmuch profile FILE; exit 2 when none"),
+    ("--post-new", "post_new", "the notmuch hook's post-new state folder (its `lock`)"),
 )
 
 
+def where_flag(what: str) -> str:
+    """The flag that names the place WHAT, as it is typed."""
+    return next(flag for flag, value, _ in WHERE_FLAGS if value == what)
+
+
 def where_options(f):
-    """The four `--root --boxes --generator --notmuch-config` flags on both
-    spellings of the verb (`path`, `box path`). Each is its own parameter,
-    not four spellings of one: the MCP tool draws one property per
-    parameter, and a shared destination named it four times."""
+    """The five `--root --boxes --generator --notmuch-config --post-new`
+    flags on both spellings of the verb (`path`, `box path`). Each is its
+    own parameter, not five spellings of one: the MCP tool draws one
+    property per parameter, and a shared destination named it four times."""
     for flag, value, text in reversed(WHERE_FLAGS):
         f = click.option(flag, value, is_flag=True, help=text)(f)
     return f
@@ -1432,7 +1654,7 @@ def where_of(flags: dict[str, bool]) -> str | None:
     "path",
     cls=PageCommand,
     context_settings=CONTEXT_SETTINGS,
-    usage="[BOX|--root|--boxes|--generator|--notmuch-config] [--why]",
+    usage="[BOX | --root | --boxes | --generator | --notmuch-config | --post-new] [--why]",
     short_help="[BOX] [--why] | --root | --boxes      the maildir BOX resolves to",
     epilog=unwrapped(
         """With no BOX: this session's box once it exists (the session-start hook
@@ -1451,6 +1673,11 @@ root ($SESSIONMAIL_ROOT, else mail.json's `root`, else the default) and
 `--why` also names a retired root variable that is still set: ignored,
 never read.
 
+`--post-new` is the folder the notmuch hook's post-new command runs under
+(`lock`, `again`, `log`), by the hook's own rule, whatever
+$SESSIONMAIL_HOME says; exit 0 always, there or not yet. A hand run of
+that command takes `lock` in it first. Ask here; never work the folder out.
+
 Exit: 0 ok · 1 usage · 2 no such box, generator or profile (stderr says)"""
     ),
 )
@@ -1465,8 +1692,8 @@ def path(box: str | None, why: bool, **where: bool) -> None:
 
 
 def _print_where(what: str, why: bool, prog: str) -> None:
-    """`message path --root|--boxes|--generator|--notmuch-config`: one
-    place on stdout, from the one resolver each place has."""
+    """`message path --root|--boxes|--generator|--notmuch-config|--post-new`:
+    one place on stdout, from the one resolver each place has."""
     from . import _generator, _index
     env = dict(os.environ)
     ignored = _maildir.retired_root_vars(env)
@@ -1490,6 +1717,16 @@ def _print_where(what: str, why: bool, prog: str) -> None:
                        err=True)
             raise SystemExit(EX_REFUSED)
         found, how = Path(hit.path), f"vmailbox-gen, from {hit.source}"
+    elif what == "post_new":
+        # The hook's own rule, HOME-pinned (`_settings.post_new_leaf`): the
+        # folder its runner locks, so a hand run of its command can lock it.
+        found, source = _settings.post_new_leaf(env)
+        how = f"the post-new hook's state folder, {source}"
+        if source == _settings.FRESH_NEW:
+            how += ": no folder there yet, the hook makes it at its first run"
+        stranded = _settings.post_new_stranded(env)
+        if stranded is not None:
+            how += f"; STRANDED: {stranded} holds files too, never read"
     else:
         name, via = _index.host_profile(env)
         file, tried = _index.host_profile_file(name, env)
@@ -1500,7 +1737,7 @@ def _print_where(what: str, why: bool, prog: str) -> None:
         found, how = file, f"notmuch profile {name} ({via})"
     if why:
         note = (f"; ignored, retired: {', '.join('$' + v for v in ignored)}" if ignored else "")
-        click.echo(f"--{what if what != 'notmuch' else 'notmuch-config'}: {how}{note}", err=True)
+        click.echo(f"{where_flag(what)}: {how}{note}", err=True)
     click.echo(str(found))
 
 
@@ -1510,7 +1747,7 @@ def _print_path(box: str | None, why: bool, prog: str, what: str | None = None) 
     answers"). Only the prefix on stderr differs - each names itself."""
     if what is not None:
         if box is not None:
-            raise click.UsageError(f"--{what} takes no BOX: it prints a place, not a box")
+            raise click.UsageError(f"{where_flag(what)} takes no BOX: it prints a place, not a box")
         return _print_where(what, why, prog)
     box = _default_box() if box is None else _box_door(box, prog)
     try:
@@ -2824,10 +3061,10 @@ def address(in_reply_to: str | None, as_json: bool) -> None:
 then applies what is TODO; a sudo step runs only at a tty. Re-run safely.
 
   --box NAME   make box NAME too (repeatable); the operator's is always made
+  --inside BOX make each --box in BOX's folder: a box inside a box
   --dry-run    print the plan; apply nothing, write nothing
   --write-maps write postfix maps on a host with none (an MTA carrier)
   --pull       install the mail puller's LaunchAgent (macOS; docs/pull.md)
-
 Makes the agents root, the drop's boxes, its notmuch profile, hook links and
 an empty index once (notmuch new --no-hooks); never over a file or database.
 Never edits postfix, a settings key, your notmuch config or a session box.

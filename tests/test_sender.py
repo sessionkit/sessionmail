@@ -37,11 +37,12 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 import pytest
+
+from _shorttmp import short_tmp
 
 from sessionmail import _mhs, _seat
 
@@ -182,7 +183,7 @@ def keyed(tmp_path, env):
     # is a pytest sandbox (SM-450) that path is over the Unix-socket limit:
     # "too long for Unix domain socket", exit 255. The test needs a socket,
     # not the real HOME, so it gets a socket, and the fixture stays strict.
-    sock_dir = tempfile.mkdtemp(prefix="sm-agent-", dir="/tmp")
+    sock_dir = short_tmp("sm-agent-")
     agent = subprocess.run(["ssh-agent", "-s", "-a", os.path.join(sock_dir, "s")],
                            check=True, capture_output=True, text=True).stdout
     sock = re.search(r"SSH_AUTH_SOCK=([^;]+);", agent).group(1)

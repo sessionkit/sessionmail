@@ -218,6 +218,7 @@ def test_the_scrubbed_env_reaches_step_4(tmp_path):
     assert not any(Path(d, "session").exists() for d in ("/usr/bin", "/bin"))
 
 
+@pytest.mark.needs_host
 @needs_system_python
 def test_a_fresh_host_deny_births_no_session_root(tmp_path):
     home = tmp_path / "home"
@@ -233,6 +234,7 @@ def test_a_fresh_host_deny_births_no_session_root(tmp_path):
     assert all(p.startswith(".sessionkit") for p in born), born
 
 
+@pytest.mark.needs_host
 @needs_system_python
 @pytest.mark.parametrize("layout", ["old-only", "partial-old"])
 def test_a_host_with_the_old_root_keeps_writing_old(tmp_path, layout):
