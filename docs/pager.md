@@ -26,6 +26,18 @@ nothing.
 next tool call's ride-along scoops the queue. One loop, no second delivery path,
 no claim race between pager and ride-along, nothing given twice.
 
+**In what the ride-along gives, every line of a mail's words is behind a `>`**, and
+so is every line of a voice turn that nobody vouched for. A line with no `>` is the
+pager's own, or the words of a turn the keeper signed. So a mail that quotes a voice
+line, or is written to pass for one, is marked as a mail's words. A program that
+reads a session's log may rely on it.
+
+What a sender writes on a line of the pager's own can't leave its place either. A
+subject stands in double quotes and has none of its own (each is given as `'`). A
+sender's name, and the address a mail came to, have letters, digits and
+`. _ + - =`, or are `?`. A device loses its brackets. A Message-ID with a blank, a
+bracket or a double quote isn't given. The wake line and `pager status` do the same.
+
 ## The loop
 
 - It **looks first, then waits**, so mail already sitting in the box is found

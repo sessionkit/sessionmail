@@ -511,7 +511,7 @@ def test_the_quiet_gate_can_fail(rig):
     rig.deliver("sess-a", "q1@example.invalid", "first")
     rig.deliver("sess-a", "q2@example.invalid", "second")
     old_page = _old_style_page(rig)
-    assert "[sess-a] beta first" in old_page, old_page      # it IS the old page
+    assert '[sess-a] beta "first"' in old_page, old_page      # it IS the old page
     with pytest.raises(AssertionError, match="names the sender"):
         quiet_gate(old_page, ["first", "second"])
     with pytest.raises(AssertionError, match="names a subject"):
@@ -616,7 +616,7 @@ def test_the_switch_restores_the_listing_form_byte_for_byte(rig):
     # ... which is these bytes, oldest first - written out once, so that a
     # change to BOTH the page and the builder still fails here.
     listing_gate(lines[_quiet_len(lines):],
-                 ["[sess-a] beta first", "[sess-a] beta second"])
+                 ['[sess-a] beta "first"', '[sess-a] beta "second"'])
 
     # never a body, however the switch is set
     assert "SECRET" not in result.output
@@ -628,10 +628,11 @@ def test_the_byte_for_byte_gate_can_fail(rig):
     rig.box()
     rig.deliver("sess-a", "n1@example.invalid", "first")
     real = _listing_lines(rig)
-    assert real == ["[sess-a] beta first"], real
-    for near_miss in (["[sess-a] beta  first"],          # two spaces, not one
-                      ["[sess-a]: beta first"],          # a colon after the box
-                      ["[sess-a] beta@example.invalid first"],   # the whole address
+    assert real == ['[sess-a] beta "first"'], real
+    for near_miss in (['[sess-a] beta  "first"'],        # two spaces, not one
+                      ['[sess-a]: beta "first"'],        # a colon after the box
+                      ['[sess-a] beta@example.invalid "first"'],   # the whole address
+                      ["[sess-a] beta first"],           # a subject with no quotes
                       []):                               # no lines at all
         with pytest.raises(AssertionError, match="byte for byte"):
             listing_gate(near_miss, real)
@@ -648,7 +649,7 @@ def test_the_listed_lines_are_oldest_first(rig):
         time.sleep(0.02)
     rig.stopped()
     lines = _under_the_page(run("--list", "--timeout", "3"))
-    assert [l.split()[-1] for l in lines] == ["eldest", "middle", "newest"], lines
+    assert [l.split()[-1].strip('"') for l in lines] == ["eldest", "middle", "newest"], lines
 
 
 def test_the_flag_wins_when_the_variable_says_list(rig, monkeypatch):

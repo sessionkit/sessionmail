@@ -66,7 +66,7 @@ def test_the_view_counts_the_words_it_gives():
     """The characters counted (the budget's `chars`) are the words GIVEN,
     after the strip, so a dropped ESC is never charged."""
     v = _views.view(_msg("eve@hq", body=f"ab{ESC}cd\n"), "1", ENV)
-    assert v.body == ("abcd",) and v.chars == 4 and v.cut == 0
+    assert v.body == ("> abcd",) and v.chars == 4 and v.cut == 0
 
 
 @pytest.mark.parametrize("kind", ["mail", "voice", "unverified"])
@@ -158,12 +158,12 @@ def test_the_text_part_still_keeps_newline_and_tab():
 def test_no_control_in_a_subject_reaches_the_header_line(bad):
     line = _line(subject=f"red{bad}[31malert{bad}")
     assert bad not in line
-    assert line.endswith("eve red[31malert")
+    assert line.endswith('eve "red[31malert"')
 
 
 def test_no_control_in_the_sender_reaches_the_header_line():
     line = _line(sender=f"pi{ESC}]0;x{BEL}p")
-    assert ESC not in line and BEL not in line and " pi]0;xp " in line
+    assert ESC not in line and BEL not in line and ' ? "' in line
 
 
 def test_the_header_line_carries_no_control_character_at_all():
@@ -177,11 +177,11 @@ def test_the_header_line_carries_no_control_character_at_all():
 def test_whitespace_controls_still_separate_words():
     """A tab or a newline in a subject is a word break, as it was: it
     becomes one space, and never glues two words together."""
-    assert _line(subject="one\ttwo\nthree\r\nfour").endswith("eve one two three four")
+    assert _line(subject="one\ttwo\nthree\r\nfour").endswith('eve "one two three four"')
 
 
 def test_a_dropped_control_leaves_no_double_space():
-    assert _line(subject=f"one {ESC} two").endswith("eve one two")
+    assert _line(subject=f"one {ESC} two").endswith('eve "one two"')
 
 
 def test_an_extra_from_a_header_is_stripped():
@@ -199,7 +199,7 @@ def test_the_cut_counts_what_is_printed_not_what_was_dropped():
     """A subject padded with controls is not cut for their length: the
     line is measured after the strip."""
     line = _line(subject=ESC * 400 + "hello", extras=["priority: urgent"])
-    assert line.endswith("eve hello  (priority: urgent)")
+    assert line.endswith('eve "hello"  (priority: urgent)')
     assert "…" not in line
 
 
@@ -253,7 +253,7 @@ def _entry(subject="a subject", sender="eve@hq", to="alpha"):
 def test_no_control_in_a_subject_reaches_the_status_line(bad):
     line = pager._box_line(_entry(subject=f"red{bad}[31malert{bad}"))
     assert bad not in line
-    assert line.endswith("eve red[31malert")
+    assert line.endswith('eve "red[31malert"')
 
 
 def test_the_status_line_carries_no_control_character_at_all():
@@ -264,4 +264,4 @@ def test_the_status_line_carries_no_control_character_at_all():
 
 
 def test_the_status_line_still_breaks_words_on_whitespace():
-    assert pager._box_line(_entry(subject="one\ttwo\nthree")).endswith("eve one two three")
+    assert pager._box_line(_entry(subject="one\ttwo\nthree")).endswith('eve "one two three"')

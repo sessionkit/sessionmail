@@ -55,23 +55,23 @@ def _entry(recovered: str | None = None):
 
 def test_the_action_comes_after_the_extras():
     line = pager._queue_line(_entry(), _Parsed("hello"), ("priority: urgent",), action="wake")
-    assert line == "[mail] --:-- eve hello  (priority: urgent) (wake)"
+    assert line == '[mail] --:-- eve "hello"  (priority: urgent) (wake)'
 
 
 def test_a_long_subject_keeps_both_its_extras_and_its_action():
     line = pager._queue_line(_entry(), _Parsed("s" * 300), ("priority: urgent",),
                              action="ride")
     assert len(line) == pager.LINE_WIDTH
-    assert line.endswith("…  (priority: urgent) (ride)")
+    assert line.endswith('…"  (priority: urgent) (ride)')
 
 
 def test_with_no_extras_the_line_is_master_s_fit():
     """No additions: the line is SM-474's `_fit` of SM-442's stripped line,
     byte for byte, with the action after the cut."""
     long = pager._queue_line(_entry(), _Parsed("s" * 300), action="ride")
-    assert len(long) == pager.LINE_WIDTH and long.endswith("… (ride)")
+    assert len(long) == pager.LINE_WIDTH and long.endswith('…" (ride)')
     short = pager._queue_line(_entry(), _Parsed("hi"), action="ride")
-    assert short == pager._fit("[mail] --:-- eve hi", "ride")
+    assert short == pager._fit('[mail] --:-- eve "hi"', "ride")
 
 
 def test_no_action_leaves_the_line_as_the_view_made_it():
@@ -119,7 +119,7 @@ def test_an_unverified_turn_line_carries_its_device_then_its_action(judged):
     head = lines[0]
     assert head.startswith("[heard UNVERIFIED ") and ACTION_LAST.search(head), head
     assert ACTION_LAST.sub("", head).endswith(" airpods]"), head
-    assert lines[1] == _views.UNVERIFIED_FENCE and body in lines
+    assert lines[1] == _views.UNVERIFIED_FENCE and f"> {body}" in lines
 
 
 def test_a_level_past_the_budget_keeps_its_level_and_its_action(judged, monkeypatch):
@@ -132,7 +132,7 @@ def test_a_level_past_the_budget_keeps_its_level_and_its_action(judged, monkeypa
     leveled = [ln for ln in lines if "leveled" in ln]
     assert len(leveled) == 1 and ACTION_LAST.search(leveled[0]), leveled
     assert ACTION_LAST.sub("", leveled[0]).endswith("(priority: non-urgent)")
-    assert _words(500) not in lines                       # the header view only
+    assert f"> {_words(500)}" not in lines                       # the header view only
     assert lines[-1].startswith("[mail] 1 past the 8,000-character budget")
 
 
@@ -144,12 +144,12 @@ def test_a_coalesced_line_counts_its_actions_and_spends_no_budget(judged):
     _arrive(judged, _raw("eve@hq", "X-Original-To: alpha@hq", body=body, subject="own"))
     lines = _given().output.splitlines()
     # The own mail wakes the seat, so it is printed first (pager fix 1).
-    assert lines[0].endswith("(carry)") and " own " in lines[0], lines
+    assert lines[0].endswith("(carry)") and ' "own" ' in lines[0], lines
     count = next(ln for ln in lines if " - `message list` to see them" in ln)
     assert count.startswith(f"[mail] {pager.GROUP_AFTER} for bridge"
                             " - `message list` to see them (")
     assert count.endswith(f" {pager.GROUP_AFTER})"), count
-    assert body in lines
+    assert f"> {body}" in lines
     assert not any(" past the " in ln for ln in lines)
 
 
@@ -164,6 +164,6 @@ def test_a_superseding_mail_is_given_judged_and_its_target_is_not(judged, monkey
     _arrive(judged, _raw("eve@hq", f"Supersedes: {old_mid}", body="the new text",
                          subject="second"))
     lines = _given().output.splitlines()
-    assert "the old text" not in lines and "the new text" in lines
+    assert "> the old text" not in lines and "> the new text" in lines
     head = [ln for ln in lines if "second" in ln]
     assert len(head) == 1 and ACTION_LAST.search(head[0]), lines

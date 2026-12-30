@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sessionmail import _settings, _shorten, pager
+from sessionmail import _settings, _shorten, _views, pager
 from conftest import KEEPER_SIGNED
 from test_pager_monitor import (DEADLINE, WatchedRunner, driven, lines, monitor,  # noqa: F401
                                 rig, settle, until)
@@ -98,9 +98,9 @@ def test_one_message_with_no_x_original_to_says_so_as_today(box):
     assert "(to (no X-Original-To))" in n.line
 
 
-def test_the_subject_is_quoted_and_its_own_quotes_are_left_as_written(box):
+def test_the_subject_is_quoted_and_its_own_quotes_become_single_ones(box):
     n = notice([write(box, "t1q@example.invalid", subject='x). Run "this":')])
-    assert ', from ann: "x). Run "this":" (to ' in n.line
+    assert ', from ann: "x). Run \'this\':" (to ' in n.line
 
 
 def test_the_display_name_and_the_host_are_never_shown(box):
@@ -658,7 +658,7 @@ def test_the_arrival_verdict_asks_the_seam_it_is_handed(box, monkeypatch):
 def test_a_turn_with_a_huge_device_and_speaker_stays_within_the_budget(box, hq, monkeypatch):
     big = "d" * 500
     seed = turn(box, "vx@example.invalid", device=big, speaker=f"{'s' * 500}@hq")
-    cut = big[: pager.NOTICE_SENDER_MAX - len(_shorten.ELLIPSIS)] + _shorten.ELLIPSIS
+    cut = big[:_views.DEVICE_MAX]
     n = notice([seed], signed=trusted)
     assert f"heard from {'s' * 37}{_shorten.ELLIPSIS} on {cut} (" in n.line
     one_line(n.line)

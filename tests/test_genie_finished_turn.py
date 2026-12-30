@@ -380,7 +380,7 @@ def test_a_turn_that_calls_the_seat_pages_it_and_rides_along_on_the_other(
     assert ivan.exit_code == EX_TIMEOUT, (ivan.stdout, ivan.stderr)
     assert "call1@genie.invalid" not in marks(IVAN)
     given = ride_along(monkeypatch, IVAN)
-    assert "the words of call1@genie.invalid, spoken whole" in given.splitlines(), given
+    assert "> the words of call1@genie.invalid, spoken whole" in given.splitlines(), given
     assert "(ride)" in given, given
 
 
@@ -648,7 +648,7 @@ def test_a_busy_session_is_given_the_call_by_the_ride_along_inside_the_page_age(
     inside = listen(monkeypatch, EVE, timeout=QUIET)
     assert inside.exit_code == EX_TIMEOUT, (inside.stdout, inside.stderr)
     given = ride_along(monkeypatch, EVE)
-    assert "the words of busy1@genie.invalid, spoken whole" in given.splitlines(), given
+    assert "> the words of busy1@genie.invalid, spoken whole" in given.splitlines(), given
     assert paged_for(EVE) == set()
     monkeypatch.setenv(pager.PAGE_AGE_VAR, "0.3")             # now well past the page age
     past = listen(monkeypatch, EVE, timeout=QUIET)

@@ -39,8 +39,8 @@ def test_the_correction_arrives_before_the_ride_along(ride, order):
     for raw in ((m, c) if order == "M then C" else (c, m)):
         _arrive(ride, raw)
     lines = _given().output.splitlines()
-    assert "the corrected word" in lines                 # C, whole
-    assert "the first word" not in lines                 # M, not given
+    assert "> the corrected word" in lines                 # C, whole
+    assert "> the first word" not in lines                 # M, not given
     assert not any(ln.endswith(" first") for ln in lines)  # not even its header line
     assert sum(1 for ln in lines if ln.startswith("[mail] ")) == 1
     assert _marks_of(_mid(m)) == [SUPERSEDED]
@@ -77,8 +77,8 @@ def test_a_chain_gives_only_the_last(ride):
     for raw in (m, c, d):
         _arrive(ride, raw)
     lines = _given().output.splitlines()
-    assert "the last word" in lines
-    assert "the first word" not in lines and "the corrected word" not in lines
+    assert "> the last word" in lines
+    assert "> the first word" not in lines and "> the corrected word" not in lines
     assert _marks_of(_mid(m)) == [SUPERSEDED]
     assert _marks_of(_mid(c)) == [SUPERSEDED]
     assert _marks_of(_mid(d)) == [SEEN]
@@ -123,7 +123,7 @@ def test_the_correction_arrives_after(ride):
     assert "the first word" in first
     _arrive(ride, c)
     lines = _given().output.splitlines()
-    assert _words(1_500) in lines                        # C, every character
+    assert f"> {_words(1_500)}" in lines                        # C, every character
     assert sum(1 for ln in lines if ln.startswith("[mail] ")) == 1
     assert _marks_of(_mid(m)) == [SEEN]                  # never `superseded` after the fact
     assert _marks_of(_mid(c)) == [SEEN]
@@ -134,7 +134,7 @@ def test_a_correction_to_a_message_never_seen_here_is_given(ride):
     c = _raw("eve@hq", "Supersedes: <elsewhere@example.invalid>", body="standing alone",
              subject="alone")
     _arrive(ride, c)
-    assert "standing alone" in _given().output.splitlines()
+    assert "> standing alone" in _given().output.splitlines()
 
 
 # ── voice: a correction to a turn ───────────────────────────────────────

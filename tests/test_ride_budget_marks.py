@@ -221,9 +221,9 @@ def test_scoop_entries_past_the_budget_get_the_header_line_and_one_count(ride):
     _arrive(ride, _raw("eve@hq", body="tiny", subject="hq"))
     lines = _given().output.splitlines()
     heads = [ln for ln in lines if ln.startswith("[mail] ") and " past the " not in ln]
-    assert [h.split()[-1] for h in heads] == ["m0", "m1", "m2", "m3", "m4", "hq"]
-    assert lines.count(bodies[0]) == 4           # the four that fit, whole
-    assert "tiny" not in lines                   # the budget stays closed
+    assert [h.split()[-1].strip('"') for h in heads] == ["m0", "m1", "m2", "m3", "m4", "hq"]
+    assert lines.count(f"> {bodies[0]}") == 4           # the four that fit, whole
+    assert "> tiny" not in lines                   # the budget stays closed
     assert lines[-1] == ("[mail] 2 past the 8,000-character budget, header line"
                          " only - `message list --unread` to read them")
     body_chars = sum(len(ln) for ln in lines if not ln.startswith("[mail] "))
@@ -239,8 +239,8 @@ def test_scoop_a_voice_turn_that_crosses_is_given_whole_then_the_budget_closes(r
     _arrive(ride, _raw("eve@hq", body="after", subject="late"))
     lines = _given().output.splitlines()
     assert turn in lines                                 # whole, never cut
-    assert "after" not in lines
-    late = [ln for ln in lines if ln.endswith("late")]
+    assert "> after" not in lines
+    late = [ln for ln in lines if ln.endswith('"late"')]
     assert len(late) == 1
     assert lines[-1].startswith("[mail] 1 past the 8,000-character budget")
 
@@ -255,7 +255,7 @@ def test_scoop_the_header_view_past_the_budget_keeps_its_additions(ride):
     lines = _given().output.splitlines()
     leveled = [ln for ln in lines if "leveled" in ln]
     assert leveled == [leveled[0]] and leveled[0].endswith("(priority: non-urgent)")
-    assert _words(500) not in lines
+    assert f"> {_words(500)}" not in lines
     assert lines[-1].startswith("[mail] 1 past the 8,000-character budget")
 
 
@@ -279,7 +279,7 @@ def test_scoop_a_voice_turn_after_the_budget_closed_is_still_given_whole(ride, k
     assert len(head) == 1 and head[0].endswith(" airpods ?]"), head
     assert not any("hey alpha" in ln for ln in lines)
     assert turn_body in lines                                # whole, not cut
-    assert _words(500) not in lines and "tiny" not in lines  # mail stays shut out
+    assert f"> {_words(500)}" not in lines and "> tiny" not in lines  # mail stays shut out
     assert lines[-1].startswith("[mail] 2 past the 8,000-character budget")
     assert _marks_of(_mid(turn)) == [("seen", "ride-along"),
                                      ("done", "ride-along whole (voice)")]
@@ -305,7 +305,7 @@ def test_scoop_coalescing_is_unchanged_and_spends_no_budget(scoop, monkeypatch):
     count = [ln for ln in lines if " - `message list` to see them" in ln]
     assert count == [f"[mail] {pager.GROUP_AFTER} for bridge"
                      f" - `message list` to see them (ride {pager.GROUP_AFTER})"], lines
-    assert body in lines
+    assert f"> {body}" in lines
     assert not any(" past the " in ln for ln in lines)
 
 
@@ -392,7 +392,7 @@ def test_scoop_an_unverified_turn_that_crosses_the_budget_is_still_whole(ride):
     turn = _words(2_500)
     _arrive(ride, _voice(turn, "hey alpha"))
     lines = _given().output.splitlines()
-    assert turn in lines
+    assert f"> {turn}" in lines
     assert _views.UNVERIFIED_FENCE in lines
     head = [ln for ln in lines if ln.startswith("[heard ")]
     assert len(head) == 1 and head[0].startswith("[heard UNVERIFIED "), head

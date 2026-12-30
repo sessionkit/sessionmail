@@ -451,7 +451,7 @@ def assert_mail_then(out: Out, last: str) -> None:
     """The queued mail was given, then the one state line."""
     assert out.said[-1] == last, out.said
     assert any(MAIL_SUBJECT in ln for ln in out.said[:-1]), out.said
-    assert "EOM" in out.said[:-1], out.said
+    assert "> EOM" in out.said[:-1], out.said
 
 
 # ── the ride-along, PostToolBatch ───────────────────────────────────────────

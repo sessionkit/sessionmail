@@ -67,7 +67,7 @@ def test_a_900_character_mail_is_given_whole():
     body = _words(900)
     v = _views.view(_msg("eve@hq", body=body + "\n"), "1", ENV)
     assert v.kind == _views.TEXT and v.voice is False
-    assert "\n".join(v.body) == body
+    assert "\n".join(v.body) == f"> {body}"
     assert v.chars == 900 and v.cut == 0
     assert not any("more - message read" in ln for ln in v.body)
 
@@ -76,7 +76,7 @@ def test_a_5412_character_mail_is_capped_at_2000_with_the_row_812():
     body = _words(5412)
     v = _views.view(_msg("eve@hq", body=body), "812", ENV)
     assert v.kind == _views.TEXT
-    assert v.body[0] == body[:2000]
+    assert v.body[0] == "> " + body[:2000]
     assert v.body[-1] == "… 3,412 more - message read --full 812"
     assert v.chars == 2000 and v.cut == 3412
 
@@ -95,7 +95,7 @@ def test_multipart_alternative_gives_only_the_text_part():
              body=_alternative("the plain words", "<p>the <b>html</b> words</p>"))
     v = _views.view(m, "3", ENV)
     shown = "\n".join(v.body)
-    assert shown == "the plain words"
+    assert shown == "> the plain words"
     for never in ("<p>", "html", "--B", "Content-Type", "MIME"):
         assert never not in shown
 
@@ -163,7 +163,7 @@ def test_an_unsigned_keeper_turn_is_whole_to_the_voice_ceiling_and_fenced(kind):
     assert v.kind == _views.WHOLE and v.voice is False and v.unverified is True
     assert v.chars == _views.CEILING and v.cut == 18_000 - _views.CEILING
     assert v.body[0] == _views.UNVERIFIED_FENCE
-    assert v.body[1] == body[:_views.CEILING]
+    assert v.body[1] == "> " + body[:_views.CEILING]
     assert v.body[-1] == f"… {18_000 - _views.CEILING:,} more - message read --full 6"
     assert len(v.body) == 3
 
@@ -173,7 +173,7 @@ def test_an_unsigned_keeper_turn_under_the_ceiling_is_whole_with_no_pointer(char
     body = _words(chars)
     v = _views.view(_msg(KEEPER_FROM, "Ears-Kind: spoken", body=body), "6", ENV)
     assert v.kind == _views.WHOLE and v.given_whole and v.cut == 0
-    assert v.body == (_views.UNVERIFIED_FENCE, body)
+    assert v.body == (_views.UNVERIFIED_FENCE, f"> {body}")
 
 
 def test_unsigned_mail_from_anyone_else_keeps_the_mail_cap():
@@ -192,17 +192,17 @@ def test_an_unverified_turn_is_headed_unverified_and_its_speaker_is_not_believed
     assert _views.heard(m, ENV) is None          # the believed-speaker reader says no
 
 
-def test_the_fence_says_the_words_are_unsigned_and_not_the_keepers():
-    fence = _views.UNVERIFIED_FENCE
-    assert "UNVERIFIED" in fence and "unsigned" in fence
-    assert "NOT the keeper's verified words" in fence
-    assert "\n" not in fence
+def test_the_fences_are_short_facts_and_no_orders():
+    """They stand above every turn, in front of other people's agents: what is known
+    of the words, never what to do with them."""
+    assert _views.UNVERIFIED_FENCE == "[UNVERIFIED: speaker not checked]"
+    assert _views.OWNER_FENCE == "[ON A CALL: your owner's paired phone; voice not checked]"
 
 
 @pytest.mark.parametrize("kind", ["Ears-Kind: cut", "Ears-Kind: spoken"])
 def test_every_unverified_kind_is_fenced_not_only_a_spoken_turn(kind):
     v = _views.view(_msg(KEEPER_FROM, kind, body="a notice"), "1", ENV)
-    assert v.unverified and v.body == (_views.UNVERIFIED_FENCE, "a notice")
+    assert v.unverified and v.body == (_views.UNVERIFIED_FENCE, "> a notice")
 
 
 def test_an_unverified_turn_with_no_words_still_carries_its_fence():
@@ -310,7 +310,7 @@ def test_the_header_line_keeps_its_additions_however_long_the_subject():
 
     line = pager._queue_line(entry, Parsed(), ("priority: urgent",))
     assert len(line) == pager.LINE_WIDTH
-    assert line.endswith("…  (priority: urgent)")
+    assert line.endswith('…"  (priority: urgent)')
     assert pager._queue_line(entry, Parsed()) == pager._queue_line(entry, Parsed(), ())
 
 
@@ -379,12 +379,12 @@ def test_a_control_in_a_senders_message_id_never_reaches_the_pointer(tmp_path, m
     _box(tmp_path / "stores", "sess-a", 1)
     ordinary = "2000000000.11111.11111@hq.session-mail"
     assert _views.pointer("9.M9P9.gone", f"<{ordinary}>", "sess-a") == ordinary
-    evil = "<g\x1b[2J\x1b]0;pwn\x07\x9b31m@example.invalid>"
+    evil = "<g\x1b2J\x1b0;pwn\x07\x9b31m@example.invalid>"
     p = _views.pointer("9.M9P9.gone", evil, "sess-a")
     assert "\x1b" not in p and "\x9b" not in p and "\x07" not in p
     assert not any(ord(c) in _views.CONTROLS for c in p)
     import shlex
-    assert shlex.split(p) == ["g[2J]0;pwn31m@example.invalid"]   # stripped, then quoted (V3)
+    assert shlex.split(p) == ["g2J0;pwn31m@example.invalid"]   # stripped, then quoted (V3)
 
 
 #: V3 (do-014): ids RFC 5322 allows, or a sender can write, that a shell
@@ -392,8 +392,10 @@ def test_a_control_in_a_senders_message_id_never_reaches_the_pointer(tmp_path, m
 #: These pin `pointer`'s contract for ANY string it is given. Some never reach
 #: it whole from a real message (the parse cuts them: CUT_IDS below); the
 #: end-to-end tests cover what the pager actually holds.
-HOSTILE_IDS = ("a$(id)@h", "a`id`@h", "a;id@h", "a|id@h", "a'b@h", "a b@h",
-               "a&&id@h", "a>x@h", "$HOME@h", "a\\b@h", "a\"b@h")
+#: One with a blank, a square bracket or a double quote is never given at all
+#: (`id_shown`, tests/test_carry_tag_is_ours.py).
+HOSTILE_IDS = ("a$(id)@h", "a`id`@h", "a;id@h", "a|id@h", "a'b@h",
+               "a&&id@h", "a>x@h", "$HOME@h", "a\\b@h")
 
 
 @pytest.mark.parametrize("mid", HOSTILE_IDS)
@@ -594,7 +596,7 @@ def test_scoop_a_short_mail_whole(scoop):
     out = _given()
     lines = out.output.splitlines()
     assert lines[0].startswith("[mail] ") and "short" in lines[0]
-    assert lines[1:] == [body]
+    assert lines[1:] == [f"> {body}"]
 
 
 def test_scoop_a_long_mail_capped_with_a_pointer_at_row_812(scoop):
@@ -602,7 +604,7 @@ def test_scoop_a_long_mail_capped_with_a_pointer_at_row_812(scoop):
     _arrive(scoop, _raw("eve@hq", body=body, subject="long"), before=811)
     lines = _given().output.splitlines()
     assert "long" in lines[0]
-    assert lines[1] == body[:2000]
+    assert lines[1] == "> " + body[:2000]
     assert lines[2] == "… 3,412 more - message read --full 812"
     assert len(lines) == 3
 
@@ -639,7 +641,7 @@ def test_scoop_an_unverified_turn_is_fenced_and_whole(scoop):
     hhmmss = datetime(2030, 6, 9, 12, 0, tzinfo=timezone.utc).astimezone().strftime("%H:%M:%S")
     assert lines[0] == f"[heard UNVERIFIED {hhmmss} airpods]"
     assert lines[1] == _views.UNVERIFIED_FENCE
-    assert lines[2] == body and len(lines) == 3
+    assert lines[2] == f"> {body}" and len(lines) == 3
     assert "judy" not in "\n".join(lines)
 
 

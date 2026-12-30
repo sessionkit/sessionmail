@@ -50,7 +50,7 @@ def test_a_carried_line_in_a_burst_is_printed_whole_beside_the_count(heard):
     carried = [ln for ln in mail if "hey-alpha" in ln]
     assert len(carried) == 1 and carried[0].endswith("(carry)"), lines
     # given whole: its body follows its own header line
-    assert lines[lines.index(carried[0]) + 1] == "THE BODY", lines
+    assert lines[lines.index(carried[0]) + 1] == "> THE BODY", lines
 
 
 def test_carried_lines_come_first_then_the_rides_and_their_count(heard):
@@ -127,7 +127,7 @@ def test_mails_that_could_not_be_judged_are_never_counted(heard, monkeypatch):
     mail = _mail_lines(lines)
     assert len(mail) == pager.GROUP_AFTER, lines
     assert not any("to see them" in ln for ln in mail), mail
-    assert lines.count("THE BODY") == pager.GROUP_AFTER, lines
+    assert lines.count("> THE BODY") == pager.GROUP_AFTER, lines
 
 
 def test_with_no_rules_read_and_none_recorded_nothing_is_counted(heard, monkeypatch):

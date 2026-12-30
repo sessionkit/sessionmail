@@ -23,6 +23,13 @@ The rule, whole. A mail is in exactly ONE of three states:
      value, `BRIDGE = "-chat"`, passing a `From:` `<seat>-chat@<host>` (a
      non-empty seat, no `+`, this host in either form); a marked mail From
      it is UNVERIFIED voice, never trusted (the `signed` seam is not asked).
+     One kind of call is told apart, and only by its words: the OWNER'S CALL
+     (`Voice.owner`), when the bridge of THIS seat says `Ears-Caller: owner`,
+     the person whose phone was linked to it, by its key, in a mail handed in
+     on this machine. A program run here by the same user can say it too, as
+     it can write into the agent's window. It is still
+     unverified to every rule; the view tells the agent whose phone it is
+     (`_views.OWNER_FENCE`).
      Every heard mail is unverified today: the keeper does not sign yet
      (the producer's half, not this package's).
   3. TRUSTED voice is a marked mail From the keeper's address that the
@@ -62,7 +69,7 @@ from email.utils import getaddresses
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import _magicdns
+from . import _magicdns, _seat
 from ._headers import _unfold, read_header
 from ._sender import host_of
 
@@ -76,6 +83,11 @@ KEEPER = "heard"
 #: is mailed From `SEAT-chat@HOST` (the bot's seat), so the local part is a
 #: non-empty seat then this suffix, with no `+`.
 BRIDGE = "-chat"
+
+#: What the bridge says of who is calling, and its one value that counts: the
+#: owner, whose phone was linked to this agent (the bridge checks the key).
+CALLER = "Ears-Caller"
+OWNER = "owner"
 
 #: O22 (F): a TRUSTED voice body is given whole up to this many characters.
 CEILING = 16_000
@@ -168,6 +180,23 @@ def _is_bridge(address: str, hosts: tuple[str, ...]) -> bool:
     return local.endswith(BRIDGE) and len(local) > len(BRIDGE) and "+" not in local
 
 
+def _my_bridge(address: str, env: Mapping[str, str] | None = None) -> bool:
+    """Is a bridge's ADDRESS that of this seat's own bot, `<my seat>-chat`?
+    A mail copied to a guest on somebody else's call is not: what the owner
+    says there was said to another agent. With no seat, nobody's is."""
+    env = os.environ if env is None else env
+    seat = next((v for v in (env.get(k, "").strip() for k in _seat.SEAT_VARS) if v), "")
+    return bool(seat) and address.rpartition("@")[0] == _seat.seat_name(seat) + BRIDGE
+
+
+def _sent_here(msg: Message) -> bool:
+    """Was MSG handed in on this machine? Each server that took it from another
+    one wrote `Received: from ...`; mail handed in here has `Received: by ...`
+    alone. So no other machine's mail can say that the owner speaks."""
+    return not any(k.lower() == "received" and _unfold(v).strip().lower().startswith("from")
+                   for k, v in msg.raw_items())
+
+
 def keeper_sent(msg: Message, env: Mapping[str, str] | None = None) -> bool:
     """True when MSG's `From:` is the keeper's address at this host. The
     ADDRESS half of the test only: an unsigned `From:` is never trust on its
@@ -198,6 +227,8 @@ class Voice:
                 `no Ears-Kind`, or `Ears-Kind, but not the keeper (<sender>)`
     `state`     `TRUSTED`, `UNVERIFIED` or `PLAIN`. Defaulted so a
                 Voice built the old way is still plain
+    `owner`     True for a call's line that this seat's own bridge says the
+                owner spoke. Never trust: `state` stays `UNVERIFIED`
     """
 
     voice: bool
@@ -208,6 +239,7 @@ class Voice:
     sender: str | None
     reason: str
     state: str = PLAIN
+    owner: bool = False
 
     @property
     def unverified(self) -> bool:
@@ -233,10 +265,13 @@ def recognise(msg: Message, env: Mapping[str, str] | None = None,
     verdict to hand) and anything it raises are UNVERIFIED: fail closed."""
     kind = read_header(msg, "Ears-Kind")
     sender = _sender(msg)
+    owner = False
     if not kind.present:
         reason, state = "no Ears-Kind", PLAIN
     elif sender is not None and _is_bridge(sender, host_forms(env)):
         reason, state = UNVERIFIED_BRIDGE_REASON, UNVERIFIED
+        owner = ((read_header(msg, CALLER).value or "").strip() == OWNER and _my_bridge(sender, env)
+                 and _sent_here(msg))
     elif sender is None or not _is_keeper(sender, host_forms(env)):
         reason, state = f"Ears-Kind, but not the keeper ({sender or 'no single From'})", PLAIN
     elif _asked(signed, msg):
@@ -252,6 +287,7 @@ def recognise(msg: Message, env: Mapping[str, str] | None = None,
         sender=sender,
         reason=reason,
         state=state,
+        owner=owner,
     )
 
 

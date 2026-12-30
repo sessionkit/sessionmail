@@ -84,28 +84,30 @@ CASES = {
     "heard_long_device": (_entry(), _Parsed(), (), "ride", H(device="d" * 200, speaker="judy")),
 }
 
-#: Captured from `_queue_line` before the lift. Never edit one to pass.
+#: Captured from `_queue_line` before the lift. Never edit one to pass. Edited
+#: once, by design (31 Dec 2026): a subject stands in quotes, so that it can't
+#: pass for a line of ours, and one with nothing to print is `(no subject)`.
 BEFORE = {
     "unparsed": "[mail] 1.M1P1.host",
     "unparsed_recovered": "[mail] 1.M1P1.host (recovered from tmp.abc) (ride)",
-    "mail": "[mail] --:-- eve a subject",
-    "mail_dated": "[mail] 09:05 eve a subject",
+    "mail": '[mail] --:-- eve "a subject"',
+    "mail_dated": '[mail] 09:05 eve "a subject"',
     "mail_empty_fields": "[mail] --:-- ? (no subject)",
     "mail_none_fields": "[mail] --:-- ? (no subject)",
-    "mail_controls": "[mail] --:-- eve a[31mredb next col",
-    "mail_control_only": "[mail] --:--",
-    "mail_unreadable": "[mail] --:-- eve trailing <unreadable header: Message-ID, Date>",
-    "mail_unreadable_empty_subject": "[mail] --:-- eve <unreadable header: Subject>",
-    "mail_spaces": "[mail] --:-- eve lots of space",
-    "mail_nonascii": "[mail] --:-- zoë café naïve — 日本 ✓",
-    "mail_action": "[mail] --:-- eve a subject (ride)",
-    "mail_extras_action": "[mail] --:-- eve a subject  (priority: urgent)  (device: air) (ride)",
-    "mail_long_fit": "[mail] --:-- eve word word word word word word word word word word word"
-                     " word word word w… (ride)",
-    "mail_long_extras": "[mail] --:-- eve word word word word word word word word word word w…"
-                        "  (priority: urgent) (wake)",
-    "mail_recovered_extras": "[mail] 09:05 eve a subject  (priority: low)  (recovered from tmp.x)"
-                             " (ride)",
+    "mail_controls": '[mail] --:-- eve "a[31mredb next col"',
+    "mail_control_only": "[mail] --:-- ? (no subject)",
+    "mail_unreadable": '[mail] --:-- eve "trailing" <unreadable header: Message-ID, Date>',
+    "mail_unreadable_empty_subject": "[mail] --:-- eve (no subject) <unreadable header: Subject>",
+    "mail_spaces": '[mail] --:-- eve "lots of space"',
+    "mail_nonascii": '[mail] --:-- zoë "café naïve — 日本 ✓"',
+    "mail_action": '[mail] --:-- eve "a subject" (ride)',
+    "mail_extras_action": '[mail] --:-- eve "a subject"  (priority: urgent)  (device: air) (ride)',
+    "mail_long_fit": '[mail] --:-- eve "word word word word word word word word word word word'
+                     ' word word word…" (ride)',
+    "mail_long_extras": '[mail] --:-- eve "word word word word word word word word word word…"'
+                        '  (priority: urgent) (wake)',
+    "mail_recovered_extras": '[mail] 09:05 eve "a subject"  (priority: low)  (recovered from tmp.x)'
+                             ' (ride)',
     "heard_trusted": "[heard 09:05:07 airpods judy]",
     "heard_trusted_nodate_nospeaker": "[heard --:--:-- ?] (ride)",
     "heard_unverified": "[heard UNVERIFIED 09:05:07 air pods]  (priority: urgent) (ride)",
@@ -130,7 +132,7 @@ FILES = {
         "From: Eve <eve@example.invalid>\r\nTo: alpha@example.invalid\r\n"
         "Subject: =?utf-8?b?Y2Fmw6kg4oCUIOaXpeacrA==?=\r\n"
         "Message-ID: <t9-a@example.invalid>\r\n\r\nbody\r\n",
-        "[mail] --:-- eve café — 日本",
+        '[mail] --:-- eve "café — 日本"',
     ),
     "no_from_no_subject": (
         "To: alpha@example.invalid\r\nMessage-ID: <t9-b@example.invalid>\r\n\r\nbody\r\n",

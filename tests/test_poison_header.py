@@ -195,7 +195,7 @@ def test_the_view_is_built_for_a_poison_mail(rig):
     path = deliver_raw(rig.box(), _wire())
     entry = SimpleNamespace(path=path, name=path.name)
     v = pager._entry_view(entry, object(), KEYED_AS, lambda: ("sess-a", ()))
-    assert v is not None and v.body == ("poison body",)
+    assert v is not None and v.body == ("> poison body",)
 
 
 # ── message: list, read, tree, mark, verify ──────────────────────────────

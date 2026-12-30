@@ -488,7 +488,7 @@ def test_message_read_and_the_pager_view_show_the_decoded_text(mta, tmp_path, mo
 
     view = _views.view(_views.load(delivered), "1")      # the pager's page / scoop view
     shown = "\n".join(view.body)
-    assert view.body[0][:300] == text[:300], view.body[0][:300]   # `=`, the em dash: decoded
+    assert view.body[0][:302] == "> " + text[:300], view.body[0][:300]   # `=`, the em dash: decoded
     assert "=3D" not in shown and "=E2" not in shown     # (a cut may end on a literal `=`)
 
 

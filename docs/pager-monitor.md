@@ -144,7 +144,8 @@ pager: reminder - 1 message read, not done, from ann: "Wake notices: ready for r
 - **A voice turn** is named by what its heard header names, and never by a
   subject (a turn's subject is the first words spoken): `heard from <speaker>
   on <device>` when the turn is trusted, `heard (UNVERIFIED) on <device>`
-  when it is not. Several say `newest heard from ...`.
+  when it is not, and `heard on a call` when the owner rings this agent.
+  Several say `newest heard from ...`.
 - **Where the mail is:** `It is below; if not, it rides on your next tool
   call` (`They are below ...` for several) when the page carries, its
   carry stamp is written and the prompt hook is on (the pager, `hooks` and

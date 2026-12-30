@@ -39,7 +39,7 @@ def test_an_unsigned_line_that_fits_a_hook_is_given_whole_and_fenced(host, tmp_p
     lines = _context(_batch()).splitlines()
     assert lines[0].startswith("[heard UNVERIFIED "), lines[0]
     assert lines[1] == _views.UNVERIFIED_FENCE
-    assert lines[2] == words.rstrip()
+    assert lines[2] == "> " + words.rstrip()
     assert not any("more - message read" in ln for ln in lines)
     assert "done" not in _marks_for(_seat.resolve(), mid)    # never done: not believed
 
@@ -64,4 +64,4 @@ def test_unsigned_mail_from_anyone_else_is_cut_at_the_mail_cap(host, tmp_path):
     _queue(_seat.resolve(), tmp_path, 1, raw)
     lines = _context(_batch()).splitlines()
     assert any(ln.startswith("… ") and "more - message read" in ln for ln in lines), lines
-    assert len(lines[1]) == _views.TEXT_CAP
+    assert len(lines[1]) == len("> ") + _views.TEXT_CAP

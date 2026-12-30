@@ -109,6 +109,27 @@ Hand-made linger rules can go, by `pager rule remove RULE`: the
 lines. A seat's own rules beat the built-in linger lines, so a kept one
 decides first. A subagent may read `pager linger`; only the seat steps back.
 
+## What the line above heard words says
+
+A turn heard by a microphone or on a call has a header, `[heard ...]`, and may
+have one line of facts under it. They say what is known, no more:
+
+- **No line, `[heard TIME NAME ...]`:** this machine's ears signed the mail.
+  NAME is whose voice they took it for; `?` is nobody they know.
+- **`[UNVERIFIED: speaker not checked]`:** the ears did not sign it, so no
+  program vouches for who spoke. A guest on a call and any other caller come
+  this way.
+- **`[ON A CALL: your owner's paired phone; voice not checked]`:** the call
+  came through this agent's own phone line, and the key at the other end is
+  the one the owner paired with it (`sessionphone link`). That is the phone.
+  The voice can be anybody's near it: no voice was matched.
+
+The words were turned into text by a program, so a name or a number can be
+wrong. What an agent does on a call is its owner's to say, in their CLAUDE.md
+or the agent's own page; for example: "When I'm on a call, wait for my typed
+yes before you read out my messages, write to anybody else, or delete my
+files."
+
 ## The hooks
 
 The hooks are the pager's own verbs (`pager hook stop`, `pager hook batch`),

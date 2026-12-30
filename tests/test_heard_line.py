@@ -236,11 +236,11 @@ def test_an_ordinary_mail_line_is_unchanged_byte_for_byte():
     hhmm = WHEN.astimezone().strftime("%H:%M")
     parsed = _Parsed(subject="the build is green", sender_local="eve")
     assert pager._queue_line(_entry(), parsed, (), action="ride") == (
-        f"[mail] {hhmm} eve the build is green (ride)")
-    assert pager._queue_line(_entry(), parsed) == f"[mail] {hhmm} eve the build is green"
+        f'[mail] {hhmm} eve "the build is green" (ride)')
+    assert pager._queue_line(_entry(), parsed) == f'[mail] {hhmm} eve "the build is green"'
     assert pager._queue_line(_entry(recovered="taking.1"), parsed, ("priority: urgent",),
                              action="wake") == (
-        f"[mail] {hhmm} eve the build is green  (priority: urgent)"
+        f'[mail] {hhmm} eve "the build is green"  (priority: urgent)'
         "  (recovered from taking.1) (wake)")
     assert pager._queue_line(_entry(), parsed, heard=None) == pager._queue_line(_entry(), parsed)
 
@@ -281,7 +281,7 @@ def test_scoop_the_reference_turn_unsigned_is_the_unverified_line_then_the_fence
     lines = out.splitlines()
     assert lines[0] == f"[heard UNVERIFIED {HHMMSS} airpods]"
     assert lines[1] == _views.UNVERIFIED_FENCE
-    assert lines[2].startswith(FIRST_WORDS) and out.count(FIRST_WORDS) == 1
+    assert lines[2].startswith("> " + FIRST_WORDS) and out.count(FIRST_WORDS) == 1
     assert "judy" not in out
 
 
@@ -298,4 +298,4 @@ def test_scoop_an_ordinary_mail_line_is_unchanged(scoop):
                    "Date: Sun, 09 Jun 2030 12:00:00 +0000\n\nall green\n")
     lines = _given().output.splitlines()
     hhmm = WHEN.astimezone().strftime("%H:%M")
-    assert lines == [f"[mail] {hhmm} eve the build is green", "all green"]
+    assert lines == [f'[mail] {hhmm} eve "the build is green"', "> all green"]

@@ -73,7 +73,7 @@ def test_two_copies_in_one_scoop_give_one_line_with_the_carry(twins, order):
     lines = batch()
     mail = _mail_lines(lines)
     assert len(mail) == 1 and mail[0].endswith("(carry)"), lines
-    assert lines.count("THE BODY") == 1, lines
+    assert lines.count("> THE BODY") == 1, lines
     assert twins.queued() == [] and set(names.values()) <= set(_done(twins))
     assert ("seen", f"{pager.RIDE_DUP_REASON} of {names[AIRPODS]}") in _marks(twins, TURN)
 
@@ -135,7 +135,7 @@ def test_a_counted_copy_is_given_when_its_carried_twin_arrives(twins):
     lines = batch()
     mail = _mail_lines(lines)
     assert len(mail) == 1 and mail[0].endswith("(carry)"), lines
-    assert "THE BODY" in lines
+    assert "> THE BODY" in lines
 
 
 def test_a_counted_copy_is_not_counted_again_by_its_ridden_twin(twins):
@@ -234,7 +234,7 @@ def test_a_recovered_entry_already_marked_given_is_given_again(twins):
     lines = batch()
     mail = [ln for ln in _mail_lines(lines) if TURN in ln]
     assert len(mail) == 1 and mail[0].endswith("(carry)"), lines
-    assert "THE BODY" in lines
+    assert "> THE BODY" in lines
     reasons = [r for m, r in _marks(twins, TURN) if m == "seen"]
     assert any(r.startswith(f"{pager.RIDE_REASON} recovered from {taking.name}")
                for r in reasons), reasons
